@@ -21,6 +21,7 @@ JAVA = ROOT / 'games/totk/android/java/com/aure/totk'
 STUBS = {**gate.STUBS, **boot.STUBS, **exits.STUBS}
 for name in ('com/aure/totk/setup/BootProgress.java', 'com/aure/totk/ExitNotice.java', 'com/aure/totk/GameHold.java'):
     del STUBS[name]
+del STUBS['com/aure/totk/GameDisplaySleep.java']
 STUBS.update({
     'android/util/Log.java': exits.STUBS['android/util/Log.java'].replace(
         'public static int w(', 'public static int w(String t,String m){return 0;}public static int w('),
@@ -31,6 +32,7 @@ public class Activity extends android.content.Context {
  public Activity(){files=app.files;manager=app.manager;packages=app.packages;appInfo=app.appInfo;}
  public boolean isDestroyed(){return destroyed;}public boolean isFinishing(){return finishing;}
  public android.view.Window getWindow(){return window;}
+ public android.view.Display getDisplay(){return android.view.Display.own;}
  public android.content.res.Resources getResources(){return new android.content.res.Resources();}
  public void runOnUiThread(Runnable r){com.aure.totk.ProbeUi.post(r);}
 }''',
@@ -40,10 +42,10 @@ public class NativeActivity extends Activity {
  protected void onCreate(android.os.Bundle b){initialize.run();initialized=true;}
  protected void onResume(){com.aure.totk.StartupProbe.lifecycle(false);}
  protected void onPause(){com.aure.totk.StartupProbe.lifecycle(true);com.aure.totk.TotkActivity.gameSessionEvent(1,null,null);}
- protected void onDestroy(){destroyed=true;}protected void onStop(){}
+ protected void onDestroy(){destroyed=true;}protected void onStop(){com.aure.totk.StartupProbe.lifecycle(true);}
  protected void onNewIntent(android.content.Intent i){}public void setIntent(android.content.Intent i){}
  public void onConfigurationChanged(android.content.res.Configuration c){}
- public android.view.Display getDisplay(){return new android.view.Display();}public boolean hasWindowFocus(){return true;}
+ public boolean hasWindowFocus(){return true;}
  public void onWindowFocusChanged(boolean f){}public void onTopResumedActivityChanged(boolean t){}
 }''',
     'android/view/Window.java': '''package android.view;
@@ -55,12 +57,24 @@ public class Window {
     'android/view/View.java': boot.STUBS['android/view/View.java'].replace(
         'public boolean attached', 'public Display getDisplay(){return new Display();}public AttachedSurfaceControl getRootSurfaceControl(){return null;}public boolean attached'),
     'android/view/Display.java': '''package android.view;
-public class Display {public int getDisplayId(){return 0;}public Mode[] getSupportedModes(){return new Mode[]{new Mode()};}
+public class Display {public static final int STATE_UNKNOWN=0,STATE_OFF=1,STATE_ON=2,STATE_DOZE=3,STATE_DOZE_SUSPEND=4,STATE_VR=5,STATE_ON_SUSPEND=6;
+ public static Display own=new Display();public int state=STATE_ON,id;public boolean isValid(){return true;}public int getState(){return state;}
+ public int getDisplayId(){return id;}public Mode[] getSupportedModes(){return new Mode[]{new Mode()};}
  public static class Mode {public float getRefreshRate(){return 120;}}}''',
+    'android/hardware/display/DisplayManager.java': '''package android.hardware.display;
+public class DisplayManager {
+ public static final DisplayManager instance=new DisplayManager();
+ public interface DisplayListener {void onDisplayAdded(int id);void onDisplayRemoved(int id);void onDisplayChanged(int id);}
+ public DisplayListener listener; public int registered,unregistered;
+ public void registerDisplayListener(DisplayListener l,android.os.Handler h){listener=l;registered++;}
+ public void unregisterDisplayListener(DisplayListener l){if(listener==l)listener=null;unregistered++;}
+ public void change(int id){if(listener!=null)listener.onDisplayChanged(id);}
+}''',
     'android/os/Handler.java': hold.STUBS['android/os/Handler.java'].replace(
         'public boolean postDelayed', 'public boolean post(Runnable r){return postDelayed(r,0);}public boolean postDelayed'),
     'android/content/Context.java': exits.STUBS['android/content/Context.java'].replace(
         'public File files;', 'public static final String ACTIVITY_SERVICE="activity";public Object getSystemService(String n){return manager;}public void startActivity(android.content.Intent i){throw new AssertionError("unexpected navigation");}public File files;').replace(
+        'return type.cast(manager);', 'return type==android.hardware.display.DisplayManager.class?type.cast(android.hardware.display.DisplayManager.instance):type.cast(manager);').replace(
         'public Context getApplicationContext(){return this;}', 'public Context getApplicationContext(){return android.app.Activity.app==null?this:android.app.Activity.app;}'),
     'com/aure/totk/companion/CompanionNative.java': '''package com.aure.totk.companion;
 public class CompanionNative {public static boolean isEnabled(){return false;}}''',
@@ -83,6 +97,11 @@ public class UpdatePrompt {
     'android/app/AlertDialog.java': exits.STUBS['android/app/AlertDialog.java'].replace(
         'shown++;last=this;', 'if(android.widget.PopupWindow.last!=null&&android.widget.PopupWindow.last.showing)throw new AssertionError("notice over startup popup");shown++;last=this;'),
 })
+STUBS['com/aure/totk/setup/SaveMirror.java'] = '''package com.aure.totk.setup;
+public class SaveMirror {public static class Watcher {
+ public static int flushes;public static Watcher start(Object c){return new Watcher();}
+ public void flush(){flushes++;}public void resumed(){}public void close(long ms){}
+}}'''
 
 PROBE = r'''package com.aure.totk;
 import android.app.*;import android.content.*;import android.os.Handler;import android.widget.PopupWindow;
@@ -91,6 +110,50 @@ public class StartupProbe {
  public static native void lifecycle(boolean paused);
  static native void start(TotkActivity a,byte[] log,byte[] data,boolean held);
  static native void handoff();static native int flushes();static native boolean paused();
+ static native int transitions();static native void facets(int mask);
+ static void screen(int state){android.view.Display.own.state=state;android.hardware.display.DisplayManager.instance.change(0);}
+ static void screenChecks(TotkActivity a)throws Exception{
+  ProbeUi.run(()->{
+   int before=transitions(),saved=com.aure.totk.setup.SaveMirror.Watcher.flushes;
+   android.hardware.display.DisplayManager.instance.change(1);Handler.advance(300);
+   check(!paused()&&transitions()==before,"other display paused owner");
+   screen(1);Handler.advance(100);screen(2);Handler.advance(300);
+   check(!paused()&&transitions()==before,"brief off flicker paused");
+   screen(0);Handler.advance(300);check(!paused(),"UNKNOWN paused");
+   screen(1);Handler.advance(200);screen(1);Handler.advance(49);check(!paused(),"off debounce too short");
+   Handler.advance(1);check(paused()&&transitions()==before+1,"resumed-display sleep did not pause once");
+   check(a.window.attrs.preferredRefreshRate==0,"sleep retained refresh vote");
+   a.onWindowFocusChanged(true);a.onResume();check(paused(),"focus/resume cleared sleep facet");
+   screen(3);Handler.advance(300);screen(4);Handler.advance(300);screen(6);Handler.advance(300);
+   check(transitions()==before+1,"AOD transition toggled pause");
+   check(com.aure.totk.setup.SaveMirror.Watcher.flushes==saved+1,"sleep flush missing");
+   screen(2);Handler.advance(250);check(!paused(),"display wake failed");
+   check(a.window.attrs.preferredRefreshRate==120,"wake did not restore refresh vote");
+   check(transitions()==before+2,"wake resumed more than once");
+   screen(1);Handler.advance(250);screen(2);Handler.advance(100);screen(4);Handler.advance(300);
+   check(paused(),"brief ON flicker resumed");
+   screen(2);Handler.advance(250);
+   for(int offAt=0;offAt<3;offAt++)for(int onAt=0;onAt<2;onAt++){
+    int n=com.aure.totk.setup.SaveMirror.Watcher.flushes;
+    if(offAt==0){screen(1);Handler.advance(250);}
+    a.onPause();
+    if(offAt==1){screen(1);Handler.advance(250);}
+    a.onStop();
+    if(offAt==2){screen(1);Handler.advance(250);}
+    check(paused(),"pause interleaving escaped gate");
+    check(com.aure.totk.setup.SaveMirror.Watcher.flushes==n+1,"pause/stop duplicate save flush");
+    if(onAt==0){screen(2);Handler.advance(250);check(paused(),"wake undid lifecycle pause");}
+    a.onResume();check(onAt==0?!paused():paused(),"resume undid another facet");
+    if(onAt==1){screen(2);Handler.advance(250);}
+    check(!paused(),"interleaved wake stuck");
+   }
+   for(int from=0;from<8;from++)for(int bit=0;bit<3;bit++){
+    facets(from);check(paused()==(from!=0),"facet OR");
+    int to=from^(1<<bit);facets(to);check(paused()==(to!=0),"facet edge OR");
+   }
+   facets(0);
+  });
+ }
  static void check(boolean ok,String why){if(!ok)throw new AssertionError(why);}
  static boolean tracked(Context app){
   if(app.manager.summary==null)return false;
@@ -133,12 +196,16 @@ public class StartupProbe {
   await(()->AlertDialog.shown==1);check(paused(),"notice did not pause the game");
   ProbeUi.run(()->{AlertDialog.last.controller();Handler.advance(800);});
   check(!paused(),"dismiss did not restore game focus");
+  if(args[0].equals("screen"))screenChecks(a);
   ProbeUi.run(()->{a.onPause();a.onResume();a.onResume();Handler.advance(800);});
   check(AlertDialog.shown==1&&UpdatePrompt.shown==(update?1:0),"duplicate modal after resume");
   check(!PopupWindow.last.showing,"startup indicator resurrected");
-  ProbeUi.run(()->{a.onPause();a.onDestroy();Handler.advance(6000);});
+  ProbeUi.run(()->{screen(1);a.onPause();a.onDestroy();Handler.advance(6000);});
   check(Handler.pending()==0,"destroy left startup/hold timers");
   System.out.println("passed "+args[0]+" hold="+held);
+  check(android.hardware.display.DisplayManager.instance.listener==null
+    &&android.hardware.display.DisplayManager.instance.unregistered==1,"destroy leaked display listener");
+  ProbeUi.run(()->{screen(1);Handler.advance(300);});
  }
 }
 '''
@@ -157,6 +224,9 @@ JNIEXPORT jint JNICALL Java_com_aure_totk_StartupProbe_flushes(JNIEnv *e,jclass 
 JNIEXPORT jboolean JNICALL Java_com_aure_totk_StartupProbe_paused(JNIEnv *e,jclass c){(void)e;(void)c;return game_pause.paused;}
 JNIEXPORT jint JNICALL Java_com_aure_totk_TotkActivity_nativeFeedbackEnabled(JNIEnv *e,jclass c){(void)e;(void)c;return 0;}
 JNIEXPORT void JNICALL Java_com_aure_totk_TotkActivity_nativeGameFocus(JNIEnv *e,jclass c,jboolean f,jboolean s){runtime_android_game_focus(e,c,f,s);}
+JNIEXPORT void JNICALL Java_com_aure_totk_TotkActivity_nativeGameDisplayPaused(JNIEnv *e,jclass c,jboolean p){runtime_android_game_display_paused(e,c,p);}
+JNIEXPORT jint JNICALL Java_com_aure_totk_StartupProbe_transitions(JNIEnv *e,jclass c){(void)e;(void)c;assert(audio_calls==input_clears);return audio_calls;}
+JNIEXPORT void JNICALL Java_com_aure_totk_StartupProbe_facets(JNIEnv *e,jclass c,jint m){(void)e;(void)c;game_activity_paused=!!(m&1);game_focus_paused=!!(m&2);game_display_paused=!!(m&4);android_game_pause_update();}
 JNIEXPORT jstring JNICALL Java_com_aure_totk_TotkActivity_nativeBootProgress(JNIEnv *e,jclass c,jlongArray a){return runtime_android_boot_progress(e,c,a);}
 '''
 
@@ -181,11 +251,12 @@ class AndroidStartupLifecycle(unittest.TestCase):
             paths.append(path)
         cls.classes = cls.work / 'classes'
         paths += [JAVA / name for name in ('TotkActivity.java', 'ExitNotice.java', 'ExitNoticePolicy.java',
-                  'ExitNoticeStore.java', 'GameHold.java', 'TextRules.java', 'setup/BootProgress.java')]
+                  'ExitNoticeStore.java', 'GameHold.java', 'GameDisplaySleep.java', 'TextRules.java', 'setup/BootProgress.java')]
         exits.Fixture.command([javac, '--release', '17', '-d', cls.classes, *paths])
         frontend = (ROOT / 'games/totk/runtime/frontend_android.c').read_text()
         pause = hold.section(frontend, 'static int game_activity_paused, game_focus_paused;', '/* Top-resumed is global;')
         pause += hold.section(frontend, 'static void android_game_lifecycle_pause(', 'static void on_pause(')
+        cls.pause = pause
         snapshot = hold.section(frontend, 'static pthread_mutex_t boot_progress_mu', '/* One Looper owns')
         native = cls.work / 'bridge.c'
         native.write_text('#include <jni.h>\n#include <pthread.h>\n#include <stdatomic.h>\n'
@@ -211,3 +282,59 @@ class AndroidStartupLifecycle(unittest.TestCase):
 
     def test_background_before_first_frame_preserves_hold_and_refresh_lifecycle(self):
         self.probe('pause')
+
+    def test_display_sleep_debounce_facets_save_flush_and_destroy(self):
+        self.probe('screen')
+
+    def test_display_facet_blocks_real_guest_gate_until_all_facets_clear(self):
+        prelude = hold.C_PRELUDE.replace(
+            'static struct { int paused; } game_pause;',
+            'static AndroidGamePause game_pause = ANDROID_GAME_PAUSE_INIT;').replace(
+            'static int runtime_android_game_paused(', 'int runtime_android_game_paused(').replace(
+            'static void android_game_pause_set(void *state, int paused) { (void)state; game_pause.paused = paused; }', '').replace(
+            'static void runtime_audio_output_pause(', 'void runtime_audio_output_pause(')
+        source = r'''
+#define __ANDROID__ 1
+#define TOTK_ANDROID_APP 1
+#include "android_pause.h"
+''' + hold.C_TYPES + prelude + self.pause + r'''
+static _Atomic int entered, released;
+static int pending_save(void) { return 0; }
+static void *guest(void *unused) {
+    (void)unused;
+    atomic_store(&entered, 1);
+    android_game_pause_wait(&game_pause, pending_save);
+    atomic_store(&released, 1);
+    return NULL;
+}
+static void wait_ms(long ms) {
+    struct timespec t = {0, ms * 1000000};
+    nanosleep(&t, NULL);
+}
+int main(void) {
+    game_hold.enabled = 1;
+    game_hold.settings_active = 1; /* A cache hold must never keep guest frames running. */
+    runtime_android_game_display_paused(NULL, NULL, 1);
+    pthread_t thread;
+    assert(!pthread_create(&thread, NULL, guest, NULL));
+    for (int i = 0; i < 100 && !atomic_load(&entered); i++) wait_ms(1);
+    wait_ms(100);
+    assert(atomic_load(&entered) && !atomic_load(&released));
+    assert(audio_calls == 1 && input_clears == 1);
+    android_game_lifecycle_pause(1);
+    runtime_android_game_display_paused(NULL, NULL, 0);
+    runtime_android_game_focus(NULL, NULL, 0, 1);
+    android_game_lifecycle_pause(0);
+    wait_ms(50); assert(!atomic_load(&released));
+    runtime_android_game_focus(NULL, NULL, 1, 1);
+    assert(!pthread_join(thread, NULL) && atomic_load(&released));
+    assert(audio_calls == 2 && input_clears == 2);
+    puts("display facet blocks real guest gate; all facets clear once");
+}
+'''
+        path = self.work / 'display-gate.c'
+        path.write_text(source)
+        binary = self.work / 'display-gate'
+        exits.Fixture.command([shutil.which('cc'), '-std=c11', '-Wall', '-Wextra', '-Werror', '-pthread',
+                               '-I', ROOT / 'games/totk/runtime', path, '-o', binary])
+        self.assertIn('all facets clear once', exits.Fixture.command([binary]).stdout)

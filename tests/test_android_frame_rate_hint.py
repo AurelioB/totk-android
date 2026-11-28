@@ -305,6 +305,8 @@ class Window {
 class NativeActivity { protected void onResume() {} protected void onPause() {} }
 class GameFeedback { void resume() {} void pause() {} }
 class BootProgress { void resume() {} void pause() {} }
+class SaveMirror { static class Watcher { void resumed() {} } }
+class GameDisplaySleep { void refresh() {} }
 class GameHold { static void resumed() {} static void paused(Object a) {} static void updatePause() {} }
 class ExitNotice {
     void pause() {}
@@ -314,7 +316,9 @@ class PresentationController { static int secondScreen(Object a, Display d) { re
 class DisplayClass { static final int NONE = 0; }
 public class HintProbe extends NativeActivity {
     final Window window = new Window(); Window getWindow() { return window; }
-    boolean resumed, bootReady, updateOpen, exitNoticeOpen; float frameRateHint;
+    boolean resumed, bootReady, updateOpen, exitNoticeOpen, displayPaused, pauseSavesFlushed; float frameRateHint;
+    GameDisplaySleep displaySleep;
+    SaveMirror.Watcher saves;
     GameFeedback feedback;
     final BootProgress bootProgress = new BootProgress();
     final ExitNotice exitNotice = new ExitNotice();

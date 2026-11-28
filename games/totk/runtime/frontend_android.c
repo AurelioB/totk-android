@@ -2458,11 +2458,12 @@ static void on_focus(ANativeActivity *a, int focused) {
         vk_window_resized(g_window, g_window_epoch);
     } else { runtime_gamepad_clear(); runtime_feedback_quiet(); }   /* releases may not arrive while another window has focus; no rumble meanwhile */
 }
-/* UI-thread facets: focus cannot undo an actual lifecycle pause. A single
- * display's live recents tile may stay RESUMED; dual-screen focus stays free. */
+/* UI-thread facets: neither focus nor display wake can undo a lifecycle pause.
+ * A single display's recents tile may stay RESUMED; dual-screen focus stays free. */
 static int game_activity_paused, game_focus_paused;
+static int game_display_paused;
 static void android_game_pause_update(void) {
-    int paused = game_activity_paused || game_focus_paused;
+    int paused = game_activity_paused || game_focus_paused || game_display_paused;
     if (paused == runtime_android_game_paused()) return;
     game_input_after_ns = (int64_t)mono_ns();
     android_game_pause_set(&game_pause, paused);
@@ -2479,8 +2480,8 @@ static void android_game_pause_update(void) {
                 effect == ANDROID_GAME_HOLD_DEFER ? "Settings-defer" : "background-grace",
                 (unsigned long long)game_hold.generation);
     } else vk_pcache_background(paused);
-    fprintf(stderr, "[totk-app] game and audio %s: lifecycle=%d single-display-focus=%d\n",
-            paused ? "paused (pending saves may finish)" : "resumed", game_activity_paused, game_focus_paused);
+    fprintf(stderr, "[totk-app] game and audio %s: lifecycle=%d single-display-focus=%d display-off=%d\n",
+            paused ? "paused (pending saves may finish)" : "resumed", game_activity_paused, game_focus_paused, game_display_paused);
 }
 JNIEXPORT jboolean JNICALL Java_com_aure_totk_GameHold_nativeEnabled(JNIEnv *env, jclass cls) {
     (void)env; (void)cls;
@@ -2511,8 +2512,13 @@ void runtime_android_game_focus(JNIEnv *env, jclass cls, jboolean focused, jbool
     game_focus_paused = !focused && single_display;
     android_game_pause_update();
 }
+void runtime_android_game_display_paused(JNIEnv *env, jclass cls, jboolean paused) {
+    (void)env; (void)cls;
+    game_display_paused = !!paused;
+    android_game_pause_update();
+}
 /* Top-resumed is global; window focus is per-display. Clear held/queued input
- * when controller routing changes, without altering either background-pause facet. */
+ * when controller routing changes, without altering the background-pause facets. */
 void runtime_android_game_input_focus(JNIEnv *env, jclass cls, jboolean top) {
     (void)env; (void)cls;
     game_input_after_ns = (int64_t)mono_ns();

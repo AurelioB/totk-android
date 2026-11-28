@@ -2507,6 +2507,27 @@ is safe, and adding its row here. Each switch's per-300 report shows the value i
   of dropping queued video as late. `[movie] resume` reports the applied shift, next PTS and cumulative dropped
   frames. Guest/host monotonic clocks themselves continue; the existing realtime frame-step producer rejects
   intervals over 250 ms and resets its five-frame history rather than feeding the background interval into physics.
+  The game's own display also supplies an independent sleep facet (#9), even when Android leaves the
+  activity resumed. `GameDisplaySleep` observes `DisplayManager` on the UI thread from creation (after
+  native loading) through destruction. OFF, DOZE, DOZE_SUSPEND and ON_SUSPEND pause after 250 ms stable;
+  ON and VR wake after the same debounce. UNKNOWN/unavailable states cancel a pending change, not the
+  last confirmed state. Refresh-mode notifications do not postpone an already pending stable state.
+  Lifecycle, single-display focus and display sleep are ORed: only clearing all three resumes.
+  Sleep withdraws the Java refresh preference and pauses feedback/startup UI; wake restores them only
+  while resumed. It requests the same asynchronous save-mirror flush as stop, once per sleep/stop
+  interval, and enqueues session background metadata. The save watcher keeps late committed generations
+  urgent until gameplay resumes (busy retries still wait); unchanged generations are not copied twice.
+  Pending saves may still finish. This is not an autosave or process-survival guarantee.
+  Global SCREEN_OFF/SCREEN_ON broadcasts and `PowerManager.isInteractive()` describe global power/
+  interaction, not which panel hosts gameplay. They deliberately do not override an ON game display
+  on a dual-screen handheld. Turning off only the companion panel does not pause gameplay; companion
+  Presentation/cover lifecycle and focus recovery are unchanged. Vendor sleep that reports neither
+  lifecycle pause nor an off/dozing game display is not covered. No new wake lock, service, importance
+  binding, permission or experimental opt-out is added: this extends the existing default pause policy,
+  not the opt-in Settings hold. Charging/ADB `stayon` may prevent automatic display sleep; a real power-key
+  display-state transition still decides. KEEP_SCREEN_ON is only a window idle-timeout request.
+  Pausing retains the game in memory; Android can still kill it. Save flush never blocks the UI, and
+  existing ordinary-pause clock, frame-step reset and audio pause/flush/prefill paths are reused unchanged.
 - **Save signals.** `fs_host.c` creates `<private>/state/save-busy` on the first change to save data and, on the
   `Commit` that completes it with every fsync successful, removes it and rewrites `state/save-generation` (counter,
   tmp+rename). The game-process `SaveMirror.Watcher` polls it (1 s), waits 3 s and for `save-busy` to be gone, then

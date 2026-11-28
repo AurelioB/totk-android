@@ -26,6 +26,8 @@ public final class TotkActivity extends NativeActivity {
     private BootProgress bootProgress;
     /** Copies the saves to the player's save folder after each in-game save (null when no folder is set). */
     private SaveMirror.Watcher saves;
+    private GameDisplaySleep displaySleep;
+    private boolean displayPaused, pauseSavesFlushed;
     private AttachedSurfaceControl presentRoot;
     private AttachedSurfaceControl.OnBufferTransformHintChangedListener presentHintListener;
     private long presentEpoch;
@@ -35,7 +37,7 @@ public final class TotkActivity extends NativeActivity {
     private final ExitNotice exitNotice = new ExitNotice();
     private String updateVersion;
     private void showUpdate() {
-        if (!resumed || !bootReady || updateVersion == null || updateOpen || exitNoticeOpen || isFinishing()) return;
+        if (!resumed || displayPaused || !bootReady || updateVersion == null || updateOpen || exitNoticeOpen || isFinishing()) return;
         String version = updateVersion;
         updateVersion = null;
         updateOpen = true;
@@ -58,6 +60,7 @@ public final class TotkActivity extends NativeActivity {
     private static native void nativeTextInputDone(long serial, byte[] utf8);
     private static native void nativeGameFocus(boolean focused, boolean singleDisplay);
     private static native void nativeGameInputFocus(boolean top);
+    private static native void nativeGameDisplayPaused(boolean paused);
     private static native String nativeBootProgress(long[] counts);
 
     /** runtime/frontend_android.c, on this (the UI) thread: the game asks for text (nn::swkbd). TextEntry answers exactly
@@ -131,7 +134,7 @@ public final class TotkActivity extends NativeActivity {
     private void applyFrameRateHint() {
         // NativeActivity's window and the native window/AHB child need consistent, persistent votes.
         // Do not sample the current (possibly idle-throttled) refresh rate or manufacture touch events.
-        float hz = resumed ? frameRateHint : 0;
+        float hz = resumed && !displayPaused ? frameRateHint : 0;
         WindowManager.LayoutParams attributes = getWindow().getAttributes();
         if (attributes.preferredRefreshRate == hz) return;
         attributes.preferredRefreshRate = hz;
@@ -191,10 +194,39 @@ public final class TotkActivity extends NativeActivity {
         saves = SaveMirror.Watcher.start(this);
         int given = nativeFeedbackEnabled();   // what start_game gave the game (TOTK_RUMBLE / TOTK_GYRO and the hardware)
         if (given != 0 && !isFinishing()) feedback = new GameFeedback(this, given);
+        displaySleep = new GameDisplaySleep(this, this::displaySleepChanged);
         if (!updateChecked) {
             updateChecked = true;
             Updates.check(this, version -> { updateVersion = version; showUpdate(); });
         }
+    }
+    /** A separate native facet: focus or lifecycle resume must never clear display sleep. */
+    private void displaySleepChanged(boolean paused) {
+        displayPaused = paused;
+        nativeGameDisplayPaused(paused);
+        GameHold.updatePause(); // Preserve the existing cache policy, never bypass the guest gate.
+        applyFrameRateHint();
+        GameFeedback f = feedback;
+        if (paused) {
+            if (f != null) f.pause();
+            bootProgress.pause();
+            exitNotice.pause();
+            gameSessionEvent(1, null, null);
+            flushPauseSaves();
+        } else if (resumed) {
+            pauseSavesFlushed = false;
+            if (saves != null) saves.resumed();
+            boolean single = PresentationController.secondScreen(this, getDisplay()) == DisplayClass.NONE;
+            if (f != null && (!single || hasWindowFocus())) f.resume();
+            bootProgress.resume();
+            showUpdate();
+            checkExitNotice();
+        }
+    }
+    private void flushPauseSaves() {
+        if (pauseSavesFlushed) return;
+        pauseSavesFlushed = true;
+        if (saves != null) saves.flush();
     }
     private boolean settingsRequested;
     /** Reuse/reparent the singleTask game, never finish it: NativeActivity.onDestroy exits the game process. */
@@ -230,17 +262,22 @@ public final class TotkActivity extends NativeActivity {
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
+        if (displaySleep != null) displaySleep.refresh();
+        if (!displayPaused) {
+            pauseSavesFlushed = false;
+            if (saves != null) saves.resumed();
+        }
         applyFrameRateHint();
         GameHold.resumed();
         ensureMainDisplay();
         GameFeedback f = feedback;
-        if (f != null) f.resume();
-        bootProgress.resume();
+        if (f != null && !displayPaused) f.resume();
+        if (!displayPaused) bootProgress.resume();
         showUpdate();
         checkExitNotice();
     }
     private void checkExitNotice() {
-        exitNotice.resume(this, () -> resumed && bootReady && !updateOpen, open -> {
+        exitNotice.resume(this, () -> resumed && !displayPaused && bootReady && !updateOpen, open -> {
             exitNoticeOpen = open;
             boolean single = PresentationController.secondScreen(this, getDisplay()) == DisplayClass.NONE;
             nativeGameFocus(hasWindowFocus() && !updateOpen && !open, single || updateOpen || open);
@@ -263,7 +300,7 @@ public final class TotkActivity extends NativeActivity {
         GameHold.updatePause();
         GameFeedback f = feedback;
         if (single && f != null) {
-            if (focused && resumed) f.resume();
+            if (focused && resumed && !displayPaused) f.resume();
             else f.pause();
         }
     }
@@ -279,10 +316,11 @@ public final class TotkActivity extends NativeActivity {
     }
     @Override protected void onStop() {
         // Leaving the foreground may be the last chance before the process is killed: push a save made just now.
-        if (saves != null) saves.flush();
+        flushPauseSaves();
         super.onStop();
     }
     @Override protected void onDestroy() {
+        if (displaySleep != null) { displaySleep.close(); displaySleep = null; }
         exitNotice.pause();
         bootProgress.pause();
         GameHold.destroyed();

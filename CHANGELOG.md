@@ -15,6 +15,12 @@ the game version it runs is shown separately. versionCode = major × 10000 + min
   rumble up to the motor's maximum, not beyond the hardware's strength. Keep the 100 % default, presets and stored
   choices unchanged; vibration renewal timing is unchanged.
 
+### Game lifecycle
+- Pause game frames, audio and input when the game's own display sleeps, including vendor sleep paths
+  that leave the activity resumed (#9). Debounce display transitions by 250 ms, withdraw the refresh
+  preference while asleep, and request one save-mirror flush per sleep/stop interval. A sleeping second
+  panel alone does not pause the game; waking cannot undo an activity/focus pause.
+
 ### Setup
 - Explain failed merged-game-data integrity checks and name the IVFC level instead of showing an unexpected
   internal error with “exit 0” (#29). Suggest verifying/re-dumping the original 1.0.0 base and 1.4.3 update,

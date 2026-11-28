@@ -63,6 +63,11 @@ public final class GameLaunch {
     static boolean onMainScreen(Object activity) { return true; }
     static void start(Object activity) {}
 }''',
+    'com/aure/totk/GameDisplaySleep.java': '''package com.aure.totk;
+final class GameDisplaySleep {
+    GameDisplaySleep(Object a, java.util.function.Consumer<Boolean> c) {}
+    void refresh() {} void close() {}
+}''',
     'com/aure/totk/setup/SetupActivity.java': '''package com.aure.totk.setup;
 public final class SetupActivity {
     public static final String EXTRA_GAME_ERROR = "com.aure.totk.setup.GAME_ERROR";
@@ -159,6 +164,7 @@ public final class SaveMirror {
     public static final class Watcher {
         public static Watcher start(Context context) { return null; }
         public void flush() {}
+        public void resumed() {}
         public void close(long waitMs) {}
     }
 }''',

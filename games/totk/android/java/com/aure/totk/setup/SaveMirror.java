@@ -390,8 +390,8 @@ public final class SaveMirror {
     // ---------- in-game: push after each save ----------
     /** Game process: watches <private>/state/save-generation (rewritten by the runtime after each completed save)
      * once a second; 3 s after the last change it uploads a stable snapshot on its own thread (a save in progress
-     * postpones it by a second at a time). flush() pushes a pending change right away (the game is leaving the
-     * foreground); close() waits briefly for an upload. */
+     * postpones it by a second at a time). flush() keeps new committed generations urgent until resumed(), so a
+     * save finishing after display sleep is not delayed again. close() waits briefly for an upload. */
     public static final class Watcher {
         private static final long DEBOUNCE_MS = 3000, POLL_MS = 1000, RETRY_MS = 1000;
         private final Context context;
@@ -399,7 +399,7 @@ public final class SaveMirror {
         private final Thread thread;
         private final Object wake = new Object();
         /** Guarded by wake. Interrupts are never used: they would close the FileChannels of an upload in progress. */
-        private boolean stop, flush, busy;
+        private boolean stop, flush, busy, paused;
         private Watcher(Context context) {
             this.context = context.getApplicationContext();
             generation = new File(new File(this.context.getFilesDir(), "state"), "save-generation");
@@ -423,11 +423,13 @@ public final class SaveMirror {
             while (true) {
                 String now = read();
                 long t = SystemClock.elapsedRealtime();
-                if (!now.equals(seen)) { seen = now; due = t + DEBOUNCE_MS; }
+                boolean changed = !now.equals(seen);
+                if (changed) seen = now;
                 boolean run;
                 synchronized (wake) {
                     if (stop) return;
-                    run = due != 0 && (t >= due || flush);
+                    if (changed) due = t + (paused ? 0 : DEBOUNCE_MS);
+                    run = (changed || due != 0) && (t >= due || flush);
                     flush = false;
                     busy = run;
                     if (!run) {
@@ -442,8 +444,9 @@ public final class SaveMirror {
                 synchronized (wake) { busy = false; wake.notifyAll(); }
             }
         }
-        /** Push a pending save now instead of after the debounce (the game is leaving the foreground). */
-        public void flush() { synchronized (wake) { flush = true; wake.notifyAll(); } }
+        /** Push pending and later save completions promptly until gameplay resumes; unchanged generations do no work. */
+        public void flush() { synchronized (wake) { paused = flush = true; wake.notifyAll(); } }
+        public void resumed() { synchronized (wake) { paused = false; } }
         /** Stop watching; waits up to waitMs for an upload in progress (and a pending save picked up by flush). */
         public void close(long waitMs) {
             long end = SystemClock.elapsedRealtime() + waitMs;
