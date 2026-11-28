@@ -11,6 +11,13 @@ public final class CompanionNative implements DataSource {
     private static native boolean nativeCoverEnabled();
     private static native String nativeCoverSetting();
     private static native void nativeCoverLog(String message);
+    private static native boolean nativeFocusLogEnabled();
+    /** Log-only routing diagnostics, default off. Query after NativeActivity has loaded totk.env. */
+    public static boolean isFocusLogEnabled() {
+        if (!loaded) return false;
+        try { return nativeFocusLogEnabled(); }
+        catch (UnsatisfiedLinkError unavailable) { loaded = false; return false; }
+    }
     /** Uses the runtime's native stderr, already redirected into <game>/totk.log; Java Log/System.err do not. */
     public static boolean logCover(String message) {
         if (!loaded) return false;

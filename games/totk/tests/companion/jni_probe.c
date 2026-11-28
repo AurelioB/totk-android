@@ -120,6 +120,7 @@ JNIEXPORT jint JNICALL Java_com_aure_totk_CompanionGateProbe_count(JNIEnv *env, 
 #include <time.h>
 extern jint JNI_OnLoad(JavaVM *, void *);
 static jboolean (JNICALL *cover_enabled_fn)(JNIEnv *, jclass);
+static jboolean (JNICALL *focus_log_enabled_fn)(JNIEnv *, jclass);
 static jstring (JNICALL *cover_setting_fn)(JNIEnv *, jclass);
 static const char *expected_cover_setting;
 static void (JNICALL *cover_log_fn)(JNIEnv *, jclass, jstring);
@@ -137,10 +138,14 @@ static jclass JNICALL find_class(JNIEnv *env, const char *name) {
 }
 static void JNICALL exception_clear(JNIEnv *env) { (void)env; }
 static jint JNICALL register_methods(JNIEnv *env, jclass cls, const JNINativeMethod *methods, jint count) {
-    (void)env; (void)cls; assert(count == 8);
+    (void)env; (void)cls; assert(count == 9);
     for (jint i = 0; i < count; i++) {
         if (!strcmp(methods[i].name, "nativeEnabled")) enabled_fn = methods[i].fnPtr;
         else if (!strcmp(methods[i].name, "nativeCoverEnabled")) cover_enabled_fn = methods[i].fnPtr;
+        else if (!strcmp(methods[i].name, "nativeFocusLogEnabled")) {
+            assert(!strcmp(methods[i].signature, "()Z"));
+            focus_log_enabled_fn = methods[i].fnPtr;
+        }
         else if (!strcmp(methods[i].name, "nativeCoverSetting")) {
             assert(!strcmp(methods[i].signature, "()Ljava/lang/String;"));
             cover_setting_fn = methods[i].fnPtr;
@@ -180,8 +185,16 @@ int main(int argc, char **argv) {
     /* Registration must not cache the environment before NativeActivity loads it. */
     unsetenv("TOTK_COMPANION");
     unsetenv("TOTK_COMPANION_COVER");
+    unsetenv("TOTK_FOCUS_LOG");
     assert(JNI_OnLoad(&vm, NULL) == JNI_VERSION_1_6);
     assert(enabled_fn && cover_enabled_fn && cover_setting_fn && cover_log_fn && snapshot_fn && action_fn && request_fn && result_fn);
+    assert(focus_log_enabled_fn && !focus_log_enabled_fn(&fixture_env, NULL));
+    for (unsigned i = 0; i < 5; ++i) {
+        const char *options[] = {"", "0", "1", "01", "true"};
+        setenv("TOTK_FOCUS_LOG", options[i], 1);
+        assert(focus_log_enabled_fn(&fixture_env, NULL) == (i == 2));
+    }
+    unsetenv("TOTK_FOCUS_LOG");
     assert(atomic_load(&runtime_companion_tick));   /* the frame-end hook is installed at load, nothing pending */
     assert(!atomic_load(&runtime_companion_pending));
     jstring action = (jstring)"equip", category = (jstring)"weapons", actor = (jstring)"Weapon_Sword_001";

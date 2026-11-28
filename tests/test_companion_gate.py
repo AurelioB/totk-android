@@ -298,6 +298,7 @@ class CompanionGate(unittest.TestCase):
         env.pop('TOTK_COMPANION', None)
         env.pop('TOTK_COMPANION_LOG', None)
         env.pop('TOTK_COMPANION_COVER', None)
+        env.pop('TOTK_FOCUS_LOG', None)
         return env
 
     def test_runtime_switch_and_lifecycle(self):
@@ -329,6 +330,16 @@ class CompanionGate(unittest.TestCase):
             'com.aure.totk.CompanionGateProbe', '1',
         ], env=env)
         self.assertIn('[TotkCompanion] cover requested=0 effective=false reason=host_probe\n', result.stderr)
+
+    def test_focus_log_exact_one_without_companion(self):
+        for setting in ('', '0', '1', '01', 'true', ' 1'):
+            with self.subTest(setting=setting):
+                env = self.environment()
+                env['TOTK_FOCUS_LOG'] = setting
+                self.command([
+                    self.java, '-Djava.library.path=' + str(self.directory), '-cp', str(self.classes),
+                    'com.aure.totk.CompanionGateProbe', '0',
+                ], env=env)
 
     def test_native_gate(self):
         # This driver is also suitable for TSan: no uninstrumented JVM GC/JIT

@@ -21,7 +21,7 @@ def section(source, start, end):
 PRELUDE = r'''
 import java.util.*;
 class Bundle {}
-class SystemClock { static long now; static long uptimeMillis() { return now; } }
+class SystemClock { static long now; static long uptimeMillis() { return now; } static long elapsedRealtime() { return now + 60000; } }
 class Log { static int warnings; static void w(String tag, String text, Throwable error) { warnings++; } }
 class ComponentName {
     final String name;
@@ -43,6 +43,12 @@ class ActivityManager {
     int queries;
     List<AppTask> getAppTasks() { queries++; return tasks; }
 }
+class Display { int getDisplayId() { return 0; } int getState() { return 2; } }
+class DisplayManager { Display getDisplay(int id) { return new Display(); } }
+class WindowManager { static class LayoutParams { int type = 2037, flags = 8; } }
+class Window { WindowManager.LayoutParams getAttributes() { return new WindowManager.LayoutParams(); } }
+class CoverSession { int dismissals; void dismiss() { dismissals++; } }
+interface DisplayListener { void onDisplayAdded(int id); void onDisplayRemoved(int id); void onDisplayChanged(int id); }
 class Activity {
     boolean focused = true, finishing, destroyed;
     final ActivityManager manager = new ActivityManager();
@@ -52,6 +58,7 @@ class Activity {
     boolean isDestroyed() { return destroyed; }
     int getTaskId() { return 17; }
     ComponentName getComponentName() { return component; }
+    Display getDisplay() { return new Display(); }
     <T> T getSystemService(Class<T> type) { return type.cast(manager); }
 }
 class Application {
@@ -85,6 +92,9 @@ class Presentation {
     boolean showing = true, handled = true;
     int dispatched;
     boolean isShowing() { return showing; }
+    Window getWindow() { return new Window(); }
+    void setOnDismissListener(Object listener) {}
+    void dismiss() { showing = false; }
     public boolean dispatchTouchEvent(MotionEvent event) { dispatched++; return handled; }
 }
 class CoverActivity {
@@ -92,17 +102,21 @@ class CoverActivity {
     static boolean top;
     static boolean isTopResumed(long expected) { return top && expected == token; }
 }
-public final class CompanionFocusProbe {
+public final class CompanionFocusProbe implements DisplayListener {
     final Activity owner = new Activity();
     final Handler main = new Handler();
     Presentation shown;
+    int displayId = 4;
+    boolean focusLogging;
+    final DisplayManager displays = new DisplayManager();
+    final CoverSession cover = new CoverSession();
     final ActivityManager.AppTask task = new ActivityManager.AppTask(17, "TotkActivity");
     int refreshes, dismissals;
     boolean coverRequested;
     final List<String> coverLogs = new ArrayList<>();
     void logCover(String message) { coverLogs.add(message); }
     void refresh() { refreshes++; }
-    void dismiss() { dismissals++; shown = null; }
+    void report() {}
 '''
 
 TESTS = r'''
@@ -316,6 +330,33 @@ TESTS = r'''
                 p.lifecycle.onActivityPaused(p.owner); require(!p.coverStartReady(), "paused owner started cover");
                 break;
             }
+            case "diagnostic-order": {
+                p.focusLogging = true;
+                p.launchCover();
+                p.coverTookFocus();
+                p.onDisplayChanged(4); // A display callback cancels the armed cover before queued reclaim.
+                p.main.drain(); p.main.drainDelayed();
+                require(p.task.moves == 0 && p.coverFocusToken == 0 && p.cover.dismissals == 1,
+                        "diagnostics changed dismissal or stale-recovery behavior");
+                int changed = -1, dismissed = -1, canceled = -1;
+                for (int i = 0; i < p.coverLogs.size(); i++) {
+                    String line = p.coverLogs.get(i);
+                    if (line.contains("event=display_changed detail=4")) changed = i;
+                    if (line.contains("event=presentation_dismiss_request")) dismissed = i;
+                    if (line.contains("reason=dismiss")) canceled = i;
+                }
+                require(changed >= 0 && changed < dismissed && dismissed < canceled, "cause/order missing");
+                String line = p.coverLogs.get(changed);
+                require(line.contains("uptime_ms=1000 elapsed_ms=61000") && line.contains("window_focus=false")
+                        && line.contains("top=false") && line.contains("cover_token=41")
+                        && line.contains("cover_top=true") && line.contains("second_display=4")
+                        && line.contains("type=2037 flags=8"), "diagnostic authority/window snapshot missing");
+                p = new CompanionFocusProbe();
+                p.ownerTopResumed(false);
+                p.tap(); p.main.drain();
+                require(p.coverLogs.isEmpty() && p.task.moves == 1, "default-off logging changed ordinary touch");
+                break;
+            }
             default: throw new AssertionError("unknown scenario");
         }
         System.out.println("passed " + args[0]);
@@ -340,8 +381,11 @@ class CompanionFocusTests(unittest.TestCase):
         touch = section(source, '            private boolean touching;', '            @Override protected void onCreate(')
         cover_fields = section(source, '    private long coverFocusToken,', '    private final ViewTreeObserver.')
         cover_reclaim = section(source, '    private void reclaimAfterCover(', '    private boolean startCover(')
+        trace = section(source, '    private void traceFocus(', '    private void logCover(')
+        dismiss = section(source, '    private void dismiss()', '    /** These presentation displays')
+        display_events = section(source, '    @Override public void onDisplayAdded(', '    public void close()')
         probe = cls.work / 'CompanionFocusProbe.java'
-        probe.write_text(PRELUDE + fields + cover_fields + top + reclaim + cover_reclaim
+        probe.write_text(PRELUDE + fields + cover_fields + top + reclaim + cover_reclaim + trace + dismiss + display_events
                          + '\n    final class TouchPresentation extends Presentation {\n'
                          + touch + '\n    }\n' + TESTS)
         cls.command([javac, '--release', '17', '-d', cls.work, probe])
@@ -390,6 +434,9 @@ class CompanionFocusTests(unittest.TestCase):
     def test_cover_creation_waits_for_focused_top_resumed_owner(self):
         self.probe('cover-start-ready')
 
+    def test_opt_in_diagnostic_records_display_dismissal_before_canceled_recovery(self):
+        self.probe('diagnostic-order')
+
 
 class NativeInputFocusTests(unittest.TestCase):
     def test_routing_changes_release_held_input_without_resuming_a_paused_game(self):
@@ -414,6 +461,7 @@ static int runtime_android_game_paused(void) { return paused; }
 static void runtime_gamepad_clear(void) { pad = 0; pad_clears++; }
 static void runtime_input_clear(void) { synthetic = 0; clears++; runtime_gamepad_clear(); }
 static void runtime_feedback_quiet(void) { quiets++; }
+static void focus_trace_reset(const char *event, int value) { (void)event; (void)value; }
 static int AInputEvent_getType(AInputEvent *e) { return e->type; }
 static int AInputEvent_getSource(AInputEvent *e) { (void)e; return 0; }
 static int64_t AKeyEvent_getEventTime(AInputEvent *e) { return e->time; }
@@ -448,3 +496,100 @@ int main(void) {
             probe.write_text(prelude + reset + gate + '    (void)src; return 0;\n}\n' + assertions)
             CompanionFocusTests.command([cc, '-std=c11', '-Wall', '-Wextra', '-Werror', probe, '-o', work / 'probe'])
             CompanionFocusTests.command([work / 'probe'])
+
+
+class NativeFocusDiagnosticTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cc = shutil.which('cc')
+        if not cc:
+            raise unittest.SkipTest('host C compiler required')
+        cls.temp = tempfile.TemporaryDirectory(prefix='focus-log-')
+        cls.addClassCleanup(cls.temp.cleanup)
+        cls.work = Path(cls.temp.name)
+        source = (ROOT / 'games/totk/runtime/frontend_android.c').read_text()
+        diagnostics = section(source, 'static int focus_log_enabled =', 'static void pad_key_locked(')
+        queue = section(source, 'static int queue_cb(', '/* ---------- the activity')
+        prelude = r'''
+#define _GNU_SOURCE
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+typedef struct { int type, code, action; int64_t time, down; } AInputEvent;
+typedef struct { AInputEvent *event; int done, pre, finished, handled; } AInputQueue;
+enum { AINPUT_EVENT_TYPE_KEY = 1, AINPUT_EVENT_TYPE_MOTION = 2 };
+static int paused, inspected;
+static int64_t game_input_after_ns = 100;
+static uint64_t mono_ns(void) { return 123000000; }
+static int runtime_android_game_paused(void) { return paused; }
+static int AInputEvent_getType(AInputEvent *e) { inspected++; assert(e->type > 0); return e->type; }
+static int AInputEvent_getSource(AInputEvent *e) { (void)e; return 0x401; }
+static int AInputEvent_getDeviceId(AInputEvent *e) { (void)e; return 9; }
+static int AKeyEvent_getKeyCode(AInputEvent *e) { return e->code; }
+static int AKeyEvent_getAction(AInputEvent *e) { return e->action; }
+static int AMotionEvent_getAction(AInputEvent *e) { return e->action; }
+static int64_t AKeyEvent_getEventTime(AInputEvent *e) { return e->time; }
+static int64_t AKeyEvent_getDownTime(AInputEvent *e) { return e->down; }
+static int64_t AMotionEvent_getEventTime(AInputEvent *e) { return e->time; }
+static int AInputQueue_getEvent(AInputQueue *q, AInputEvent **event) {
+    if (q->done++) return -1;
+    *event = q->event; return 0;
+}
+static int AInputQueue_preDispatchEvent(AInputQueue *q, AInputEvent *event) {
+    if (q->pre) event->type = -1; /* transferred ownership: diagnostic must not inspect it now */
+    return q->pre;
+}
+static void AInputQueue_finishEvent(AInputQueue *q, AInputEvent *event, int handled) {
+    assert(event == q->event && handled == 7); q->finished++;
+}
+static int handle_input(AInputEvent *event) { (void)event; return 7; }
+'''
+        assertions = r'''
+int main(int argc, char **argv) {
+    assert(argc == 2);
+    int enabled = !strcmp(argv[1], "on");
+    setenv("TOTK_FOCUS_LOG", enabled ? "1" : "0", 1);
+    AInputEvent key = {AINPUT_EVENT_TYPE_KEY, 108, 0, 101, 99};
+    AInputEvent motion = {AINPUT_EVENT_TYPE_MOTION, -1, 2, 101, 0};
+    focus_trace_reset("resume", 0);
+    paused = 1;
+    for (int i = 0; i < 20; i++) { focus_trace_input(&key); focus_trace_input(&motion); }
+    assert(game_input_after_ns == 100 && paused == 1);
+    focus_trace_reset("top_resumed", 1);
+    paused = 0; key.down = 101;
+    focus_trace_input(&key);
+    AInputQueue q = {.event=&motion};
+    assert(queue_cb(0, 0, &q) == 1 && q.finished == 1);
+    q = (AInputQueue){.event=&motion, .pre=1};
+    assert(queue_cb(0, 0, &q) == 1 && q.finished == 0);
+    focus_trace_reset("stop", 1);
+    if (!enabled) assert(inspected == 0 && focus_log_epoch == 0);
+    return 0;
+}
+'''
+        probe = cls.work / 'probe.c'
+        probe.write_text(prelude + diagnostics + queue + assertions)
+        cls.command = staticmethod(CompanionFocusTests.command)
+        cls.command([cc, '-std=c11', '-Wall', '-Wextra', '-Werror', probe, '-o', cls.work / 'probe'])
+
+    def test_delivery_is_bounded_and_separate_from_stale_pause_and_predispatch(self):
+        result = self.command([self.work / 'probe', 'on'])
+        lines = result.stderr.splitlines()
+        keys = [line for line in lines if 'kind=key' in line]
+        motions = [line for line in lines if 'kind=motion' in line]
+        self.assertEqual(len(keys), 9)
+        self.assertEqual(len(motions), 9)
+        self.assertIn('paused=1 stale=1', keys[0])
+        self.assertIn('paused=1 stale=0', motions[0])
+        self.assertIn('paused=0 stale=0', keys[-1])
+        self.assertIn('uptime_ms=123 elapsed_ms=', keys[0])
+        self.assertIn('device=9 source=0x401 action=0 code=108', keys[0])
+        self.assertTrue(any('event=top_resumed value=1 epoch=1 keys=20 motions=20 predispatched=0' in line for line in lines))
+        self.assertTrue(any('event=stop value=1 epoch=2 keys=1 motions=1 predispatched=1' in line for line in lines))
+
+    def test_default_off_does_not_inspect_events_or_emit_diagnostics(self):
+        result = self.command([self.work / 'probe', 'off'])
+        self.assertEqual(result.stderr, '')

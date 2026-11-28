@@ -61,6 +61,7 @@ static void runtime_input_clear(void) { input_clears++; }
 static void (*vk_wb_alias_report)(const char *phase);
 static void present_timeline_lifecycle(int window, int paused) { (void)window; (void)paused; }
 static void vk_pcache_background(int paused) { assert(background_calls < 512); background[background_calls++] = paused; }
+static void focus_trace_reset(const char *event, int value) { (void)event; (void)value; }
 '''
 C_MARKER_PRELUDE = r'''
 static int g_log_fd = 1;

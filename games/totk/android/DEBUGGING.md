@@ -59,6 +59,29 @@ it does not change the process priority or Android log properties.
 Omit `--dex/--assets` in the low-level APK packer for the Java-free variant (`build_android.py --no-companion`
 selects it, but that script is not part of integration verification).
 
+**Dual-screen wake routing diagnostic:** exact `TOTK_FOCUS_LOG=1` in `totk.env` enables log-only traces after
+restart; unset, `0` and other values leave them off. It does not front tasks, change window flags, synthesize
+input or change recovery timing. `[TotkCompanion] focus v=1` records owner lifecycle/window/top-resumed state,
+display callback IDs/states, Presentation identity/type/flags, cover recovery token/deadline/authority,
+gestures and automatic-return guards. `focus-cover v=1` records cover bind/top/lifecycle/finish events.
+Both include `uptime_ms` (excludes suspend) and `elapsed_ms` (includes suspend), in canonical `totk.log`.
+`[totk-focus]` records native queue/lifecycle/focus epochs and the first eight keys and eight motions in
+each epoch, including device/source, timestamps and pause/stale gates. The next epoch line reports total
+post-pre-dispatch deliveries from the preceding epoch and a separate pre-dispatch-transfer count.
+No per-frame diagnostic is added. A delivered, non-stale event is not itself proof of a guest-visible action.
+
+Thor retained late wakes on the same previous-main build include one pass (cover recovery `moved`) and one
+failure (display 4/Cocoon focused, cover recovery canceled by `dismiss`, companion still visible).
+Main-panel taps did not recover that failure. Existing evidence does not identify the callback responsible
+for the final dismissal or explain the near/late difference. Do not unconditionally reclaim on wake:
+per-display window focus alone cannot distinguish the launcher from an intentionally focused second-panel app.
+For a diagnostic run retain these traces alongside timestamped read-only `dumpsys input`, `window`,
+`activity activities`, display/power snapshots and Android activity event logs across power sleep/wake.
+Correlate callbacks before `presentation_dismiss_request`/`presentation_framework_dismiss`, cover authority,
+the final `presentation_shown`, `owner_top_resumed`, `return_check` and actual native deliveries. If display
+0 remains window-focused but owner `top` stays true while InputDispatcher selects 4, that is an observable
+authority mismatch, not permission to bypass focus guards. Record deliberate second-panel focus as a control.
+
 **Round-ten status (historical, superseded for frame lag):** SGSR and automatic 60/30 selection are optional;
 frame generation is separately optional and refuses automatic selection or real-60 mode. Development builds
 default to the full top-right overlay; use `TOTK_OVERLAY=off` for matching instrumentation-off A/B runs, or

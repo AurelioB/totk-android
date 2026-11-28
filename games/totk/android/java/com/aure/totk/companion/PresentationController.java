@@ -38,15 +38,14 @@ public final class PresentationController implements DisplayManager.DisplayListe
     private final Runnable changed;
     private final boolean coverRequested;
     private final String coverSetting;
+    private final boolean focusLogging;
     private final CoverSession cover;
     private boolean coverReported;
     private long coverFocusToken, coverFocusDeadline;
     private boolean coverFocusTopSeen;
     private final Runnable coverRefresh = this::refresh;
     private final Runnable coverReturnInput = () -> reclaimAfterCover(coverFocusToken);
-    private final ViewTreeObserver.OnWindowFocusChangeListener coverWindowFocus = focused -> {
-        if (focused) main.post(coverRefresh);
-    };
+    private final ViewTreeObserver.OnWindowFocusChangeListener coverWindowFocus = this::ownerWindowFocus;
     private boolean closed, stopped, resumed, topResumed, returnQueued, returnRequested, reported, reportQueued;
     private ActivityManager.AppTask inputTask;
     private long returnRequestedAt;
@@ -54,21 +53,29 @@ public final class PresentationController implements DisplayManager.DisplayListe
     private long autoReturnedAt = -1000;
     private boolean autoReturnBlocked, touchInProgress;
     private final Runnable autoReturnInput = () -> {
+        traceFocus("automatic_return", 0);
         if (!autoReturnBlocked && !touchInProgress && shown != null && shown.isShowing() && returnInputToOwner())
             autoReturnedAt = SystemClock.uptimeMillis();
     };
     private final Runnable returnInput = () -> { returnQueued = false; returnInputToOwner(); };
     private final Application.ActivityLifecycleCallbacks lifecycle = new Application.ActivityLifecycleCallbacks() {
-        @Override public void onActivityStarted(Activity activity) { if (activity == owner && stopped) { stopped = false; refresh(); } }
-        @Override public void onActivityStopped(Activity activity) { if (activity == owner) { stopped = true; dismiss(); } }
+        @Override public void onActivityStarted(Activity activity) {
+            if (activity != owner) return;
+            traceFocus("owner_started", 0);
+            if (stopped) { stopped = false; refresh(); }
+        }
+        @Override public void onActivityStopped(Activity activity) {
+            if (activity == owner) { stopped = true; traceFocus("owner_stopped", 0); dismiss(); }
+        }
         @Override public void onActivityCreated(Activity activity, Bundle state) {}
         @Override public void onActivityResumed(Activity activity) {
-            if (activity == owner) { resumed = true; resetAutoReturn(); }
+            if (activity == owner) { resumed = true; resetAutoReturn(); traceFocus("owner_resumed", 0); }
         }
         @Override public void onActivityPaused(Activity activity) {
             if (activity == owner) {
                 resumed = false; returnRequested = false;
                 main.removeCallbacks(autoReturnInput);
+                traceFocus("owner_paused", 0);
             }
         }
         @Override public void onActivitySaveInstanceState(Activity activity, Bundle state) {}
@@ -83,6 +90,7 @@ public final class PresentationController implements DisplayManager.DisplayListe
         displays = (DisplayManager) owner.getSystemService(Context.DISPLAY_SERVICE);
         coverRequested = source instanceof CompanionNative && CompanionNative.isCoverEnabled();
         coverSetting = source instanceof CompanionNative ? CompanionNative.coverSetting() : "preview";
+        focusLogging = source instanceof CompanionNative && CompanionNative.isFocusLogEnabled();
         cover = new CoverSession(coverRequested, new CoverSession.Host() {
             @Override public boolean start(int id, long token) { return startCover(id, token); }
             @Override public void finish(long token) {
@@ -96,8 +104,9 @@ public final class PresentationController implements DisplayManager.DisplayListe
         if (!coverRequested) reportCover(false, "switch_off_or_preview");
         owner.registerActivityLifecycleCallbacks(lifecycle);
         if (coverRequested) owner.registerActivityLifecycleCallbacks(coverLifecycle);
-        if (coverRequested) owner.getWindow().getDecorView().getViewTreeObserver().addOnWindowFocusChangeListener(coverWindowFocus);
+        if (coverRequested || focusLogging) owner.getWindow().getDecorView().getViewTreeObserver().addOnWindowFocusChangeListener(coverWindowFocus);
         if (displays != null) { displays.registerDisplayListener(this, main); refresh(); }
+        traceFocus("controller_created", 0);
     }
     // Kept separate from the existing focus lifecycle: only enabled covers register these callbacks.
     private final Application.ActivityLifecycleCallbacks coverLifecycle = new Application.ActivityLifecycleCallbacks() {
@@ -111,6 +120,33 @@ public final class PresentationController implements DisplayManager.DisplayListe
         @Override public void onActivitySaveInstanceState(Activity activity, Bundle state) {}
         @Override public void onActivityDestroyed(Activity activity) {}
     };
+    /** Main-thread observations only: never infer another app's focus authority or change routing here. */
+    private void ownerWindowFocus(boolean focused) {
+        traceFocus("owner_window_focus", focused ? 1 : 0);
+        if (focused && coverRequested) main.post(coverRefresh);
+    }
+    private void traceFocus(String event, long detail) {
+        if (!focusLogging) return;
+        Display own = owner.getDisplay();
+        Display second = displays == null ? null : displays.getDisplay(displayId);
+        Window window = shown == null ? null : shown.getWindow();
+        WindowManager.LayoutParams attributes = window == null ? null : window.getAttributes();
+        logCover("focus v=1 uptime_ms=" + SystemClock.uptimeMillis() + " elapsed_ms=" + SystemClock.elapsedRealtime()
+                + " event=" + event + " detail=" + detail + " task=" + owner.getTaskId()
+                + " owner_display=" + (own == null ? -1 : own.getDisplayId())
+                + " owner_state=" + (own == null ? -1 : own.getState())
+                + " window_focus=" + owner.hasWindowFocus() + " top=" + topResumed + " resumed=" + resumed
+                + " stopped=" + stopped + " closed=" + closed + " finishing=" + owner.isFinishing()
+                + " destroyed=" + owner.isDestroyed() + " presentation=" + System.identityHashCode(shown)
+                + " showing=" + (shown != null && shown.isShowing()) + " second_display=" + displayId
+                + " second_state=" + (second == null ? -1 : second.getState())
+                + " type=" + (attributes == null ? -1 : attributes.type)
+                + " flags=" + (attributes == null ? 0 : attributes.flags)
+                + " cover_token=" + coverFocusToken + " cover_top=" + CoverActivity.isTopResumed(coverFocusToken)
+                + " deadline_ms=" + coverFocusDeadline + " touch=" + touchInProgress
+                + " return_requested=" + returnRequested + " return_at_ms=" + returnRequestedAt
+                + " auto_blocked=" + autoReturnBlocked + " rapid_returns=" + rapidAutoReturns);
+    }
     private void logCover(String message) {
         // A preview must not initialize/load the native library merely to emit a diagnostic.
         if (!(source instanceof CompanionNative) || !CompanionNative.logCover(message)) Log.i("TotkCompanion", message);
@@ -123,6 +159,7 @@ public final class PresentationController implements DisplayManager.DisplayListe
     /** One launch-scoped recovery may repair the expected loss of window focus, but only while our cover still owns
      * top-resumed activity authority. A gesture defers it; competing activity, pause or stale/expired launch cancels it. */
     private void reclaimAfterCover(long token) {
+        traceFocus("cover_return_check", token);
         if (token == 0 || token != coverFocusToken) return;
         if (closed || stopped || !resumed || autoReturnBlocked
                 || SystemClock.uptimeMillis() > coverFocusDeadline || owner.isFinishing() || owner.isDestroyed()
@@ -144,14 +181,17 @@ public final class PresentationController implements DisplayManager.DisplayListe
         coverFocusToken = token;
         coverFocusDeadline = SystemClock.uptimeMillis() + 1000;
         coverFocusTopSeen = false;
+        traceFocus("cover_armed", token);
         logCover("cover recovery armed token=" + token + " deadline_ms=" + coverFocusDeadline);
     }
     private void coverTopResumedChanged(long token, boolean top) {
+        traceFocus(top ? "cover_top_true" : "cover_top_false", token);
         if (coverFocusToken != token) return;
         if (top) { coverFocusTopSeen = true; main.post(() -> reclaimAfterCover(token)); }
         else if (coverFocusTopSeen) cancelCoverFocus("competing_top_resumed");
     }
     private void cancelCoverFocus(String reason) {
+        traceFocus(reason, coverFocusToken);
         long token = coverFocusToken;
         coverFocusToken = 0;
         if (token != 0) logCover("cover recovery canceled token=" + token + " reason=" + reason);
@@ -197,6 +237,7 @@ public final class PresentationController implements DisplayManager.DisplayListe
         }
     }
     private void refreshCover(Display selected) {
+        traceFocus("cover_refresh", selected == null ? -1 : selected.getDisplayId());
         cover.refresh(selected == null ? DisplayClass.NONE : DisplayClass.BUILT_IN,
                 selected == null ? -1 : selected.getDisplayId(),
                 coverStartReady());
@@ -216,6 +257,7 @@ public final class PresentationController implements DisplayManager.DisplayListe
             if (!autoReturnBlocked && !touchInProgress) main.postDelayed(autoReturnInput, 300);
         }
         if (coverRequested && top) main.post(coverRefresh);
+        traceFocus("owner_top_resumed", top ? 1 : 0);
     }
     private void resetAutoReturn() {
         main.removeCallbacks(autoReturnInput);
@@ -251,6 +293,7 @@ public final class PresentationController implements DisplayManager.DisplayListe
     /** A non-focusable window on the companion display can still make it top-focused. Return our own task only while
      * its activity remains resumed and window-focused. Repeated competing focus requests stop automatic recovery. */
     private boolean returnInputToOwner() {
+        traceFocus("return_check", 0);
         if (closed || stopped || !resumed || topResumed
                 || (returnRequested && SystemClock.uptimeMillis() - returnRequestedAt < 250)
                 || !owner.hasWindowFocus() || owner.isFinishing() || owner.isDestroyed()) return false;
@@ -265,20 +308,26 @@ public final class PresentationController implements DisplayManager.DisplayListe
                     if (task.getTaskInfo().taskId == owner.getTaskId()) { inputTask = task; break; }
                 }
             }
-            if (inputTask == null) return false;
+            if (inputTask == null) { traceFocus("return_no_task", 0); return false; }
             ActivityManager.RecentTaskInfo info = inputTask.getTaskInfo();
-            if (info.taskId != owner.getTaskId() || !owner.getComponentName().equals(info.topActivity)) return false;
+            if (info.taskId != owner.getTaskId() || !owner.getComponentName().equals(info.topActivity)) {
+                traceFocus("return_task_mismatch", info.taskId);
+                return false;
+            }
             returnRequested = true;
             returnRequestedAt = SystemClock.uptimeMillis();
             inputTask.moveToFront();
+            traceFocus("return_move_requested", info.taskId);
             return true;
         } catch (IllegalArgumentException | SecurityException unavailable) {
             returnRequested = false;
+            traceFocus("return_exception", 0);
             Log.w("TotkCompanion", "Could not return controller focus to the owner task", unavailable);
             return false;
         }
     }
     private void dismiss() {
+        traceFocus("presentation_dismiss_request", 0);
         cancelCoverFocus("dismiss");
         cover.dismiss();
         Presentation previous = shown;
@@ -327,6 +376,7 @@ public final class PresentationController implements DisplayManager.DisplayListe
     private void refresh() {
         if (closed || stopped || displays == null || owner.isFinishing() || owner.isDestroyed()) return;
         Display selected = builtInDisplay(displays, owner.getDisplay());
+        traceFocus("refresh_selected", selected == null ? -1 : selected.getDisplayId());
         if (selected != null && selected.getDisplayId() == displayId && shown != null && shown.isShowing()) {
             refreshCover(selected);
             return;
@@ -340,6 +390,8 @@ public final class PresentationController implements DisplayManager.DisplayListe
                 int action = event.getActionMasked();
                 if (action == MotionEvent.ACTION_DOWN) { touching = true; touchInProgress = true; resetAutoReturn(); }
                 boolean handled = super.dispatchTouchEvent(event);
+                if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)
+                    traceFocus("companion_touch", action);
                 if (action == MotionEvent.ACTION_CANCEL) {
                     touching = false; touchInProgress = false;
                     if (coverRequested) { main.post(coverRefresh); main.post(coverReturnInput); }
@@ -364,25 +416,27 @@ public final class PresentationController implements DisplayManager.DisplayListe
             }
         };
         next.setOnDismissListener(dialog -> {
+            traceFocus("presentation_framework_dismiss", shown == next ? 1 : 0);
             if (shown == next) { shown = null; displayId = -1; cover.dismiss(); report(); if (!closed) main.post(this::refresh); }
         });
         shown = next; displayId = selected.getDisplayId();
-        try { next.show(); report(); }
+        try { next.show(); traceFocus("presentation_shown", 0); report(); }
         catch (WindowManager.InvalidDisplayException unavailable) {
             Log.w("TotkCompanion", "Presentation display disappeared", unavailable);
             dismiss();
         }
     }
-    @Override public void onDisplayAdded(int id) { refresh(); }
-    @Override public void onDisplayRemoved(int id) { if (id == displayId) dismiss(); refresh(); }
-    @Override public void onDisplayChanged(int id) { if (id == displayId) dismiss(); refresh(); }
+    @Override public void onDisplayAdded(int id) { traceFocus("display_added", id); refresh(); }
+    @Override public void onDisplayRemoved(int id) { traceFocus("display_removed", id); if (id == displayId) dismiss(); refresh(); }
+    @Override public void onDisplayChanged(int id) { traceFocus("display_changed", id); if (id == displayId) dismiss(); refresh(); }
     public void close() {
         closed = true;
+        traceFocus("controller_closed", 0);
         cover.close();
         main.removeCallbacksAndMessages(null);
         owner.unregisterActivityLifecycleCallbacks(lifecycle);
         if (coverRequested) owner.unregisterActivityLifecycleCallbacks(coverLifecycle);
-        if (coverRequested) {
+        if (coverRequested || focusLogging) {
             ViewTreeObserver tree = owner.getWindow().getDecorView().getViewTreeObserver();
             if (tree.isAlive()) tree.removeOnWindowFocusChangeListener(coverWindowFocus);
         }

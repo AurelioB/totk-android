@@ -54,6 +54,9 @@ the game version it runs is shown separately. versionCode = major × 10000 + min
   metadata reads.
 
 ### Developer tools
+- Add default-off `TOTK_FOCUS_LOG=1` routing diagnostics for dual-screen wake/input failures.
+  Record timestamped display, companion/cover lifecycle and focus-recovery decisions, plus bounded native
+  input-queue delivery and stale/pause gates. This is logging only, not a wake-focus fix or a new focus policy.
 - Support explicit single-switch benchmark treatments with `--expected-difference SWITCH:REFERENCE:NEW` in
   `compare.py` and restart `abtest.py`: require the declared on/off states, reject UNKNOWN, ineffective treatments
   and extra switch differences, and preserve raw signatures. Parse authenticated one-primary v3 startup evidence.

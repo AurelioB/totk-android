@@ -6,6 +6,7 @@
      boolean nativeCoverEnabled()      -> TOTK_COMPANION_COVER != "0" with companion enabled (default on)
      String nativeCoverSetting()       -> raw requested cover option, or "unset", for the policy log
      void nativeCoverLog(String message)-> native stderr / totk.log (also available when the companion is off)
+     boolean nativeFocusLogEnabled()   -> exact TOTK_FOCUS_LOG=1, log-only (default off)
      String snapshot(int detail)        -> companion_snapshot() JSON for the running game
      boolean action(int kind, int arg)  -> kind 1: press and release Switch button `arg` (libnx Npad bit index)
      int request(String action, String category, int slot, String actor, int partition, long pouchGen)
@@ -61,6 +62,11 @@ static jstring JNICALL native_cover_setting(JNIEnv *env, jclass cls) {
     (void)cls;
     const char *option = getenv("TOTK_COMPANION_COVER");
     return (*env)->NewStringUTF(env, option ? option : "unset");
+}
+static jboolean JNICALL native_focus_log_enabled(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    const char *option = getenv("TOTK_FOCUS_LOG");
+    return option && !strcmp(option, "1") ? JNI_TRUE : JNI_FALSE;
 }
 /* Same sink as all native runtime diagnostics: frontend_android.c log_start redirects fd 2 to totk.log.
    Do not gate diagnostics on native_enabled: the one cover-off policy line must remain observable too. */
@@ -202,6 +208,7 @@ __attribute__((visibility("default"))) jint JNI_OnLoad(JavaVM *vm, void *reserve
         {"nativeCoverEnabled", "()Z", (void *)native_cover_enabled},
         {"nativeCoverSetting", "()Ljava/lang/String;", (void *)native_cover_setting},
         {"nativeCoverLog", "(Ljava/lang/String;)V", (void *)native_cover_log},
+        {"nativeFocusLogEnabled", "()Z", (void *)native_focus_log_enabled},
         {"snapshot", "(I)Ljava/lang/String;", (void *)native_snapshot},
         {"action", "(II)Z", (void *)native_action},
         {"request", "(Ljava/lang/String;Ljava/lang/String;ILjava/lang/String;IJ)I", (void *)native_request},
