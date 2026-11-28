@@ -39,6 +39,7 @@ public final class PresentationController implements DisplayManager.DisplayListe
     private final boolean coverRequested;
     private final String coverSetting;
     private final boolean focusLogging;
+    private final boolean preserveCoverRequested;
     private final CoverSession cover;
     private boolean coverReported;
     private long coverFocusToken, coverFocusDeadline;
@@ -91,6 +92,8 @@ public final class PresentationController implements DisplayManager.DisplayListe
         coverRequested = source instanceof CompanionNative && CompanionNative.isCoverEnabled();
         coverSetting = source instanceof CompanionNative ? CompanionNative.coverSetting() : "preview";
         focusLogging = source instanceof CompanionNative && CompanionNative.isFocusLogEnabled();
+        preserveCoverRequested = coverRequested && CompanionNative.isWakeFocusEnabled();
+        if (coverRequested) logCover("cover wake_focus_preserve=" + preserveCoverRequested);
         cover = new CoverSession(coverRequested, new CoverSession.Host() {
             @Override public boolean start(int id, long token) { return startCover(id, token); }
             @Override public void finish(long token) {
@@ -330,6 +333,10 @@ public final class PresentationController implements DisplayManager.DisplayListe
         traceFocus("presentation_dismiss_request", 0);
         cancelCoverFocus("dismiss");
         cover.dismiss();
+        dismissPresentation();
+    }
+    /** Replacing a window on the same built-in panel must not finish the activity/task beneath it. */
+    private void dismissPresentation() {
         Presentation previous = shown;
         shown = null; displayId = -1;
         touchInProgress = false;
@@ -373,15 +380,20 @@ public final class PresentationController implements DisplayManager.DisplayListe
         for (Display d : all) if (d.getDisplayId() == id) return d;
         return null;
     }
-    private void refresh() {
+    private void refresh() { refresh(false); }
+    private void refresh(boolean replace) {
         if (closed || stopped || displays == null || owner.isFinishing() || owner.isDestroyed()) return;
         Display selected = builtInDisplay(displays, owner.getDisplay());
         traceFocus("refresh_selected", selected == null ? -1 : selected.getDisplayId());
-        if (selected != null && selected.getDisplayId() == displayId && shown != null && shown.isShowing()) {
+        if (!replace && selected != null && selected.getDisplayId() == displayId && shown != null && shown.isShowing()) {
             refreshCover(selected);
             return;
         }
-        dismiss();
+        boolean keepCover = preserveCoverRequested && resumed && selected != null && selected.getDisplayId() == displayId;
+        if (keepCover) {
+            traceFocus("presentation_replace_keep_cover", coverFocusToken);
+            dismissPresentation();
+        } else dismiss();
         if (selected == null) { refreshCover(null); return; }
         refreshCover(selected);
         Presentation next = new Presentation(owner, selected) {
@@ -420,7 +432,11 @@ public final class PresentationController implements DisplayManager.DisplayListe
             if (shown == next) { shown = null; displayId = -1; cover.dismiss(); report(); if (!closed) main.post(this::refresh); }
         });
         shown = next; displayId = selected.getDisplayId();
-        try { next.show(); traceFocus("presentation_shown", 0); report(); }
+        try {
+            next.show(); traceFocus("presentation_shown", 0); report();
+            // The same token keeps its original deadline and positive cover-top authority requirement.
+            if (keepCover && coverFocusToken != 0) main.post(coverReturnInput);
+        }
         catch (WindowManager.InvalidDisplayException unavailable) {
             Log.w("TotkCompanion", "Presentation display disappeared", unavailable);
             dismiss();
@@ -428,7 +444,11 @@ public final class PresentationController implements DisplayManager.DisplayListe
     }
     @Override public void onDisplayAdded(int id) { traceFocus("display_added", id); refresh(); }
     @Override public void onDisplayRemoved(int id) { traceFocus("display_removed", id); if (id == displayId) dismiss(); refresh(); }
-    @Override public void onDisplayChanged(int id) { traceFocus("display_changed", id); if (id == displayId) dismiss(); refresh(); }
+    @Override public void onDisplayChanged(int id) {
+        traceFocus("display_changed", id);
+        if (preserveCoverRequested) refresh(id == displayId);
+        else { if (id == displayId) dismiss(); refresh(); }
+    }
     public void close() {
         closed = true;
         traceFocus("controller_closed", 0);

@@ -59,6 +59,16 @@ it does not change the process priority or Android log properties.
 Omit `--dex/--assets` in the low-level APK packer for the Java-free variant (`build_android.py --no-companion`
 selects it, but that script is not part of integration verification).
 
+**Companion wake focus:** the live cover task now survives replacement of its Presentation on the same still-selected
+built-in panel while the owner is resumed. The existing token and 1000 ms uptime deadline survive unchanged; after
+re-show, recovery still requires that exact cover to be positively top-resumed. Owner top-resumed loss is expected
+and may be repaired; loss of the cover's already-observed top-resumed authority to another activity cancels recovery.
+Owner pause/stop, display removal/selection change, close, expiry and task-identity guards still stop it.
+Ordinary 300 ms auto-return and final companion-touch reclaim are unchanged; this is not a new global wake-reclaim
+policy. Exact `TOTK_COMPANION_WAKE_FOCUS=0` plus restart restores the old window-bound cover behavior;
+unset and other values enable the repair when the cover is enabled. Preview/cover-off paths stay unchanged.
+The startup line `cover wake_focus_preserve=true|false` records the effective policy separately from cover enablement.
+
 **Dual-screen wake routing diagnostic:** exact `TOTK_FOCUS_LOG=1` in `totk.env` enables log-only traces after
 restart; unset, `0` and other values leave them off. It does not front tasks, change window flags, synthesize
 input or change recovery timing. `[TotkCompanion] focus v=1` records owner lifecycle/window/top-resumed state,
@@ -71,10 +81,14 @@ post-pre-dispatch deliveries from the preceding epoch and a separate pre-dispatc
 No per-frame diagnostic is added. A delivered, non-stale event is not itself proof of a guest-visible action.
 
 Thor retained late wakes on the same previous-main build include one pass (cover recovery `moved`) and one
-failure (display 4/Cocoon focused, cover recovery canceled by `dismiss`, companion still visible).
-Main-panel taps did not recover that failure. Existing evidence does not identify the callback responsible
-for the final dismissal or explain the near/late difference. Do not unconditionally reclaim on wake:
-per-display window focus alone cannot distinguish the launcher from an intentionally focused second-panel app.
+failure (display 4/Cocoon focused, cover recovery canceled by `dismiss`, companion still visible). In the latter,
+the game resumes first; successive Presentation dismissals cancel cover starts before the launcher regains
+top-resumed, with no subsequent moveTaskToFront. Full dismissal cancels both cover authority and ordinary queued
+return; preserving the cover session removes that cancellation race without inventing authority over the launcher.
+The exact dismissing callback and near/late timing difference still need device traces. Main-panel taps did not
+recover the failure; native input-window dumps show an empty game touch region even in a passing wake.
+Per-display game window focus alone is not global routing authority. The existing generic automatic-return policy's
+interaction with deliberate second-panel app focus is separate and unchanged by this repair.
 For a diagnostic run retain these traces alongside timestamped read-only `dumpsys input`, `window`,
 `activity activities`, display/power snapshots and Android activity event logs across power sleep/wake.
 Correlate callbacks before `presentation_dismiss_request`/`presentation_framework_dismiss`, cover authority,

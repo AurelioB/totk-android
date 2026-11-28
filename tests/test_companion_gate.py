@@ -299,6 +299,7 @@ class CompanionGate(unittest.TestCase):
         env.pop('TOTK_COMPANION_LOG', None)
         env.pop('TOTK_COMPANION_COVER', None)
         env.pop('TOTK_FOCUS_LOG', None)
+        env.pop('TOTK_COMPANION_WAKE_FOCUS', None)
         return env
 
     def test_runtime_switch_and_lifecycle(self):
@@ -339,6 +340,16 @@ class CompanionGate(unittest.TestCase):
                 self.command([
                     self.java, '-Djava.library.path=' + str(self.directory), '-cp', str(self.classes),
                     'com.aure.totk.CompanionGateProbe', '0',
+                ], env=env)
+
+    def test_wake_focus_exact_zero_control(self):
+        for setting in ('', '0', '1', '01', 'false', ' 0'):
+            with self.subTest(setting=setting):
+                env = self.environment()
+                env['TOTK_COMPANION_WAKE_FOCUS'] = setting
+                self.command([
+                    self.java, '-Djava.library.path=' + str(self.directory), '-cp', str(self.classes),
+                    'com.aure.totk.CompanionGateProbe', '1',
                 ], env=env)
 
     def test_native_gate(self):

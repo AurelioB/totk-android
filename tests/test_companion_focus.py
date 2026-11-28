@@ -22,7 +22,7 @@ PRELUDE = r'''
 import java.util.*;
 class Bundle {}
 class SystemClock { static long now; static long uptimeMillis() { return now; } static long elapsedRealtime() { return now + 60000; } }
-class Log { static int warnings; static void w(String tag, String text, Throwable error) { warnings++; } }
+class Log { static int warnings; static void w(String tag, String text, Throwable error) { warnings++; } static void w(String tag, String text) { warnings++; } }
 class ComponentName {
     final String name;
     ComponentName(String name) { this.name = name; }
@@ -35,19 +35,37 @@ class ActivityManager {
         final RecentTaskInfo info = new RecentTaskInfo();
         int moves;
         boolean fail;
+        Runnable moved;
         AppTask(int id, String top) { info.taskId = id; info.topActivity = new ComponentName(top); }
         RecentTaskInfo getTaskInfo() { return info; }
-        void moveToFront() { moves++; if (fail) throw new SecurityException("task unavailable"); }
+        void moveToFront() { moves++; if (fail) throw new SecurityException("task unavailable"); if (moved != null) moved.run(); }
     }
     final List<AppTask> tasks = new ArrayList<>();
     int queries;
     List<AppTask> getAppTasks() { queries++; return tasks; }
 }
-class Display { int getDisplayId() { return 0; } int getState() { return 2; } }
-class DisplayManager { Display getDisplay(int id) { return new Display(); } }
-class WindowManager { static class LayoutParams { int type = 2037, flags = 8; } }
+class Display {
+    final int id;
+    Display() { this(0); }
+    Display(int id) { this.id = id; }
+    int getDisplayId() { return id; } int getState() { return 2; }
+}
+class DisplayManager {
+    Display selected = new Display(4);
+    Display getDisplay(int id) { return selected != null && selected.id == id ? selected : null; }
+}
+class DisplayClass { static final int NONE = 0, BUILT_IN = 1; }
+class WindowManager {
+    static class LayoutParams { int type = 2037, flags = 8; }
+    static class InvalidDisplayException extends RuntimeException {}
+}
 class Window { WindowManager.LayoutParams getAttributes() { return new WindowManager.LayoutParams(); } }
-class CoverSession { int dismissals; void dismiss() { dismissals++; } }
+class CoverSession {
+    int dismissals, refreshes;
+    void dismiss() { dismissals++; }
+    void refresh(int kind, int id, boolean resumed) { refreshes++; }
+}
+class CompanionView { CompanionView(Object context, Object source) {} void setPage(int page) {} }
 interface DisplayListener { void onDisplayAdded(int id); void onDisplayRemoved(int id); void onDisplayChanged(int id); }
 class Activity {
     boolean focused = true, finishing, destroyed;
@@ -89,11 +107,18 @@ class MotionEvent {
     int getActionMasked() { return action; }
 }
 class Presentation {
+    interface DismissListener { void dismissed(Object dialog); }
+    Presentation() {}
+    Presentation(Activity owner, Display display) {}
+    protected void onCreate(Bundle state) {}
+    Object getContext() { return this; }
+    void setContentView(Object view) {}
+    void show() { showing = true; }
     boolean showing = true, handled = true;
     int dispatched;
     boolean isShowing() { return showing; }
     Window getWindow() { return new Window(); }
-    void setOnDismissListener(Object listener) {}
+    void setOnDismissListener(DismissListener listener) {}
     void dismiss() { showing = false; }
     public boolean dispatchTouchEvent(MotionEvent event) { dispatched++; return handled; }
 }
@@ -108,6 +133,9 @@ public final class CompanionFocusProbe implements DisplayListener {
     Presentation shown;
     int displayId = 4;
     boolean focusLogging;
+    boolean preserveCoverRequested;
+    final Object source = new Object();
+    final int initialPage = 0;
     final DisplayManager displays = new DisplayManager();
     final CoverSession cover = new CoverSession();
     final ActivityManager.AppTask task = new ActivityManager.AppTask(17, "TotkActivity");
@@ -115,8 +143,40 @@ public final class CompanionFocusProbe implements DisplayListener {
     boolean coverRequested;
     final List<String> coverLogs = new ArrayList<>();
     void logCover(String message) { coverLogs.add(message); }
-    void refresh() { refreshes++; }
+    static Display builtInDisplay(DisplayManager displays, Display own) { return displays.selected; }
+    static void immersive(Window window, boolean secondary) {}
     void report() {}
+    void reportCover(boolean effective, String reason) {}
+'''
+
+# Frozen main 10c033e ordinary top-loss policy, for differential post-wake tests.
+# The repair must not change it, even when main automatically fights another display's app.
+MAIN_TOP_RESUMED = r'''
+    public void ownerTopResumed(boolean top) {
+        topResumed = top;
+        main.removeCallbacks(autoReturnInput);
+        if (top) returnRequested = false;
+        else {
+            if (SystemClock.uptimeMillis() - autoReturnedAt < 1000) rapidAutoReturns++;
+            else rapidAutoReturns = 0;
+            if (rapidAutoReturns >= 3) autoReturnBlocked = true;
+            if (!autoReturnBlocked && !touchInProgress) main.postDelayed(autoReturnInput, 300);
+        }
+        if (coverRequested && top) main.post(coverRefresh);
+    }
+    private void resetAutoReturn() {
+        main.removeCallbacks(autoReturnInput);
+        rapidAutoReturns = 0; autoReturnedAt = -1000; autoReturnBlocked = false;
+    }
+'''
+
+MAIN_RETURN_INPUT = r'''
+    private boolean returnInputToOwner() {
+        if (closed || stopped || !resumed || topResumed
+                || (returnRequested && SystemClock.uptimeMillis() - returnRequestedAt < 250)
+                || !owner.hasWindowFocus() || owner.isFinishing() || owner.isDestroyed()) return false;
+        return moveInputTaskToFront();
+    }
 '''
 
 TESTS = r'''
@@ -336,13 +396,13 @@ TESTS = r'''
                 p.coverTookFocus();
                 p.onDisplayChanged(4); // A display callback cancels the armed cover before queued reclaim.
                 p.main.drain(); p.main.drainDelayed();
-                require(p.task.moves == 0 && p.coverFocusToken == 0 && p.cover.dismissals == 1,
+                require(p.task.moves == 0 && p.coverFocusToken == 0 && p.cover.dismissals >= 1,
                         "diagnostics changed dismissal or stale-recovery behavior");
                 int changed = -1, dismissed = -1, canceled = -1;
                 for (int i = 0; i < p.coverLogs.size(); i++) {
                     String line = p.coverLogs.get(i);
                     if (line.contains("event=display_changed detail=4")) changed = i;
-                    if (line.contains("event=presentation_dismiss_request")) dismissed = i;
+                    if (dismissed < 0 && line.contains("event=presentation_dismiss_request")) dismissed = i;
                     if (line.contains("reason=dismiss")) canceled = i;
                 }
                 require(changed >= 0 && changed < dismissed && dismissed < canceled, "cause/order missing");
@@ -355,6 +415,92 @@ TESTS = r'''
                 p.ownerTopResumed(false);
                 p.tap(); p.main.drain();
                 require(p.coverLogs.isEmpty() && p.task.moves == 1, "default-off logging changed ordinary touch");
+                break;
+            }
+            case "wake-before":
+            case "wake-after": {
+                p.preserveCoverRequested = true;
+                p.lifecycle.onActivityPaused(p.owner);
+                Activity launcher = new Activity();
+                SystemClock.now = 1000; // Synthetic wake origin, not a device timing measurement.
+                if (args[0].equals("wake-before")) {
+                    SystemClock.now = 1068; p.lifecycle.onActivityResumed(launcher);
+                    SystemClock.now = 1090; p.lifecycle.onActivityResumed(p.owner);
+                } else {
+                    SystemClock.now = 1069; p.lifecycle.onActivityResumed(p.owner);
+                }
+                p.ownerTopResumed(true);
+                SystemClock.now = 1300; p.launchCover();
+                long token = p.coverFocusToken, deadline = p.coverFocusDeadline;
+                Presentation original = p.shown;
+                SystemClock.now = 1316; p.onDisplayChanged(4);
+                require(p.shown != original, "same-panel resources were not rebuilt");
+                if (args[0].equals("wake-after")) {
+                    SystemClock.now = 1322; p.lifecycle.onActivityResumed(launcher);
+                    SystemClock.now = 1344; p.onDisplayChanged(4);
+                }
+                require(p.coverFocusToken == token && p.coverFocusDeadline == deadline && p.cover.dismissals == 0,
+                        "window replacement canceled/rearmed the live cover or extended its deadline");
+                SystemClock.now = 1362; p.owner.focused = false; p.ownerTopResumed(false);
+                p.main.drain(); // No cover authority yet: an onResume/top-loss alone cannot reclaim.
+                require(p.task.moves == 0 && p.coverFocusToken == token, "owner top-loss discarded recovery");
+                if (args[0].equals("wake-after")) {
+                    SystemClock.now = 1590; p.lifecycle.onActivityResumed(launcher);
+                }
+                CompanionFocusProbe waking = p;
+                p.task.moved = () -> waking.main.post(() -> {
+                    waking.owner.focused = true; waking.ownerTopResumed(true); CoverActivity.top = false;
+                });
+                // With the cover no longer canceled, its attach/top callback can complete.
+                // Framework scheduling is a double; this is not a predicted hardware timestamp.
+                SystemClock.now = 1650; p.coverTop(true); p.main.drain();
+                require(p.task.moves == 1 && p.topResumed && p.owner.focused
+                        && p.coverFocusToken == 0 && SystemClock.now <= deadline,
+                        "L1/L2 ordering did not end in one acknowledged reclaim within the ORIGINAL deadline");
+                p.coverTop(true); p.main.drain(); p.main.drainDelayed();
+                require(p.task.moves == 1 && p.cover.dismissals == 0, "cover recovery repeated after completion");
+                break;
+            }
+            case "wake-guards": {
+                for (String guard : new String[]{"expired", "paused", "removed", "selection", "competing", "stopped", "closed"}) {
+                    p = new CompanionFocusProbe(); p.preserveCoverRequested = true; p.launchCover();
+                    p.onDisplayChanged(4); p.owner.focused = false; p.ownerTopResumed(false);
+                    switch (guard) {
+                        case "expired": SystemClock.now = p.coverFocusDeadline + 1; break;
+                        case "paused": p.lifecycle.onActivityPaused(p.owner); break;
+                        case "removed": p.displays.selected = null; p.onDisplayRemoved(4); break;
+                        case "selection": p.displays.selected = new Display(5); p.onDisplayChanged(4); break;
+                        case "competing": p.coverTop(true); p.coverTop(false); break;
+                        case "stopped": p.lifecycle.onActivityStopped(p.owner); break;
+                        case "closed": p.closed = true; break;
+                    }
+                    if (!guard.equals("competing")) p.coverTop(true);
+                    p.main.drain(); p.main.drainDelayed();
+                    require(p.task.moves == 0, "preserved recovery bypassed " + guard);
+                }
+                break;
+            }
+            case "wake-gesture": {
+                p.preserveCoverRequested = true; p.launchCover(); long deadline = p.coverFocusDeadline;
+                p.onDisplayChanged(4); p.owner.focused = false; p.ownerTopResumed(false);
+                p.event(MotionEvent.ACTION_DOWN); p.coverTop(true); p.main.drain();
+                require(p.task.moves == 0 && p.coverFocusDeadline == deadline, "replacement interrupted a gesture");
+                p.event(MotionEvent.ACTION_UP); p.main.drain();
+                require(p.task.moves == 1 && p.coverFocusDeadline == deadline, "final UP lost the preserved recovery");
+                break;
+            }
+            case "post-window-focused":
+            case "post-window-unfocused": {
+                p.preserveCoverRequested = true; p.coverRequested = true;
+                p.coverFocusToken = 0; // Original recovery already consumed, not rearmed by later user intent.
+                SystemClock.now = 5000;
+                p.lifecycle.onActivityResumed(new Activity()); // Deliberate second-panel app.
+                p.owner.focused = args[0].equals("post-window-focused");
+                p.ownerTopResumed(false);
+                p.main.drain(); p.main.drainDelayed();
+                p.reclaimAfterCover(CoverActivity.token); p.main.drain();
+                System.out.println("ordinary moves=" + p.task.moves + " top=" + p.topResumed
+                        + " pending=" + p.returnRequested + " token=" + p.coverFocusToken);
                 break;
             }
             default: throw new AssertionError("unknown scenario");
@@ -384,10 +530,19 @@ class CompanionFocusTests(unittest.TestCase):
         trace = section(source, '    private void traceFocus(', '    private void logCover(')
         dismiss = section(source, '    private void dismiss()', '    /** These presentation displays')
         display_events = section(source, '    @Override public void onDisplayAdded(', '    public void close()')
+        refresh = section(source, '    private void refresh()', '    @Override public void onDisplayAdded(')
+        refresh_cover = section(source, '    private void refreshCover(', '    /** Whether the companion')
+        shared = fields + cover_fields + cover_reclaim + trace + dismiss + display_events + refresh + refresh_cover
+        touch_class = '\n    final class TouchPresentation extends Presentation {\n' + touch + '\n    }\n'
+        candidate = PRELUDE + shared + top + reclaim + touch_class + TESTS
+        main_reclaim = MAIN_RETURN_INPUT + section(source, '    private boolean moveInputTaskToFront()', '    private void dismiss()')
+        baseline = (PRELUDE + shared + MAIN_TOP_RESUMED + main_reclaim + touch_class + TESTS).replace('CompanionFocusProbe', 'MainFocusProbe')
         probe = cls.work / 'CompanionFocusProbe.java'
-        probe.write_text(PRELUDE + fields + cover_fields + top + reclaim + cover_reclaim + trace + dismiss + display_events
-                         + '\n    final class TouchPresentation extends Presentation {\n'
-                         + touch + '\n    }\n' + TESTS)
+        probe.write_text(candidate)
+        cls.command([javac, '--release', '17', '-d', cls.work, probe])
+        probe = cls.work / 'MainFocusProbe.java'
+        # Same doubles in the same output directory; execute each class in a separate JVM.
+        probe.write_text(baseline)
         cls.command([javac, '--release', '17', '-d', cls.work, probe])
 
     @staticmethod
@@ -436,6 +591,25 @@ class CompanionFocusTests(unittest.TestCase):
 
     def test_opt_in_diagnostic_records_display_dismissal_before_canceled_recovery(self):
         self.probe('diagnostic-order')
+
+    def test_launcher_before_game_single_resume_keeps_original_cover_recovery(self):
+        self.probe('wake-before')
+
+    def test_game_before_launcher_double_resume_and_replacement_reclaims_before_original_deadline(self):
+        self.probe('wake-after')
+
+    def test_preserved_cover_cannot_override_expiry_pause_display_selection_or_competing_authority(self):
+        self.probe('wake-guards')
+
+    def test_same_panel_replacement_keeps_gesture_deferral_and_original_deadline(self):
+        self.probe('wake-gesture')
+
+    def test_deliberate_second_panel_app_after_window_is_identical_to_main(self):
+        for scenario in ('post-window-focused', 'post-window-unfocused'):
+            with self.subTest(scenario=scenario):
+                candidate = self.command([self.java, '-cp', self.work, 'CompanionFocusProbe', scenario])
+                baseline = self.command([self.java, '-cp', self.work, 'MainFocusProbe', scenario])
+                self.assertEqual(candidate.stdout, baseline.stdout)
 
 
 class NativeInputFocusTests(unittest.TestCase):
