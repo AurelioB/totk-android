@@ -446,6 +446,87 @@ static void interpolation_boundaries(void) {
     assert(pair.real == 0 && !pair.midpoint_ns); /* no repeated midpoint target */
     assert(pair.reason == VK_INTERP_SLOT);
 }
+static void interpolation_120hz_steady(void) {
+    const uint64_t rates[] = {8333333, 8341675}; /* 120 Hz, 119.88 Hz */
+    for (unsigned r = 0; r < sizeof rates / sizeof *rates; r++) {
+        uint64_t refresh = rates[r];
+        vk_present_slots slots = {0};
+        vk_present_interp interp = {.retained = -1};
+        uint64_t last_real = 0, last_midpoint = 0;
+        for (unsigned frame = 0; frame < 300; frame++) {
+            uint64_t callback = base + (uint64_t)frame * 4 * refresh;
+            vk_present_slot slot = reserve(&slots, callback, refresh, 4, callback + 1000000);
+            vk_present_interp_pair pair = vk_present_interp_push(&interp, (int)(frame % 6),
+                frame + 1, 3, slot, callback + 1000000);
+            if (!frame) {
+                assert(pair.real == -1 && !pair.midpoint_ns && pair.reason == VK_INTERP_WARMUP);
+                continue;
+            }
+            assert(pair.real == (int)((frame - 1) % 6) && pair.reason == VK_INTERP_READY);
+            assert(pair.slot.interval == 4 && pair.slot.refresh_ns == refresh);
+            assert(pair.midpoint_ns == pair.slot.desired_ns + 2 * refresh);
+            if (last_real) {
+                assert(pair.slot.desired_ns == last_real + 4 * refresh);
+                assert(pair.slot.desired_ns == last_midpoint + 2 * refresh);
+            }
+            assert(vk_present_interp_child_floor(&interp) == slot.desired_ns + 2 * refresh);
+            /* Buffered lead=1 (+2 refreshes = 16.67 ms) and lead=2 (+4 refreshes = 33.33 ms). */
+            uint64_t late_now = pair.slot.desired_ns + 2 * refresh;
+            vk_present_interp_pair lead1 = vk_present_interp_buffer(pair, 1, late_now);
+            assert(lead1.reason == VK_INTERP_READY);
+            assert(lead1.slot.desired_ns == pair.slot.desired_ns + 2 * refresh);
+            assert(lead1.slot.copy_open_ns == pair.slot.copy_open_ns + 2 * refresh);
+            assert(lead1.midpoint_ns == lead1.slot.desired_ns + 2 * refresh);
+            vk_present_interp_pair lead2 = vk_present_interp_buffer(pair, 2, late_now);
+            assert(lead2.reason == VK_INTERP_READY);
+            assert(lead2.slot.desired_ns == pair.slot.desired_ns + 4 * refresh);
+            assert(lead2.midpoint_ns == lead2.slot.desired_ns + 2 * refresh);
+            last_real = pair.slot.desired_ns;
+            last_midpoint = pair.midpoint_ns;
+        }
+    }
+}
+static void interpolation_120hz_edges(void) {
+    /* Late child detection and buffered rescue at 120 Hz, plus INT64_MAX guard. */
+    uint64_t r120 = 8333333;
+    vk_present_slots slots = {0};
+    vk_present_interp interp = {.retained = -1};
+    vk_present_slot first = reserve(&slots, base, r120, 4, base);
+    vk_present_interp_push(&interp, 0, 1, 1, first, base);
+    vk_present_slot second = reserve(&slots, base + 4 * r120, r120, 4, base + 4 * r120);
+    vk_present_interp_pair pair = vk_present_interp_push(&interp, 1, 2, 1, second, second.desired_ns + 2 * r120);
+    assert(pair.reason == VK_INTERP_LATE && !pair.midpoint_ns);
+    vk_present_interp_pair rescued = vk_present_interp_buffer(pair, 1, second.desired_ns + 2 * r120);
+    assert(rescued.reason == VK_INTERP_READY && rescued.midpoint_ns == second.desired_ns + 4 * r120);
+    vk_present_interp_pair overflow = {.real = 0, .reason = VK_INTERP_READY,
+        .slot = {.desired_ns = (uint64_t)INT64_MAX - 3 * r120,
+            .copy_open_ns = (uint64_t)INT64_MAX - 3 * r120,
+            .refresh_ns = r120, .interval = 4, .mode = VK_PRESENT_SLOTS_ACTIVE}};
+    overflow = vk_present_interp_buffer(overflow, 1, base);
+    assert(overflow.reason == VK_INTERP_SLOT && !overflow.midpoint_ns);
+
+    /* Negative controls: wrong interval at 120 Hz, unsupported 90/144 Hz, and 60->120 transition. */
+    vk_present_slot wrong_itv = {.desired_ns = base + 8 * r120, .copy_open_ns = base + 8 * r120,
+        .refresh_ns = r120, .interval = 2, .mode = VK_PRESENT_SLOTS_ACTIVE};
+    pair = vk_present_interp_push(&interp, 2, 3, 1, wrong_itv, base + 8 * r120);
+    assert(pair.reason == VK_INTERP_INTERVAL && !pair.midpoint_ns);
+    const uint64_t unsupported[] = {11111111, 6944444};
+    for (unsigned i = 0; i < sizeof unsupported / sizeof *unsupported; i++) {
+        vk_present_slot u = {.desired_ns = base + (uint64_t)(10 + i) * 40000000,
+            .copy_open_ns = base + (uint64_t)(10 + i) * 40000000,
+            .refresh_ns = unsupported[i], .interval = 4, .mode = VK_PRESENT_SLOTS_ACTIVE};
+        pair = vk_present_interp_push(&interp, (int)(3 + i), 4 + i, 1, u, base);
+        assert(pair.reason == VK_INTERP_REFRESH && !pair.midpoint_ns);
+    }
+    vk_present_interp trans = {.retained = -1};
+    vk_present_slot s60 = {.desired_ns = base, .copy_open_ns = base,
+        .refresh_ns = refresh60, .interval = 2, .mode = VK_PRESENT_SLOTS_ACTIVE};
+    vk_present_interp_push(&trans, 0, 1, 1, s60, base);
+    vk_present_slot s120 = {.desired_ns = base + 4 * r120, .copy_open_ns = base + 4 * r120,
+        .refresh_ns = r120, .interval = 4, .mode = VK_PRESENT_SLOTS_ACTIVE};
+    pair = vk_present_interp_push(&trans, 1, 2, 1, s120, base);
+    assert(pair.reason == VK_INTERP_REFRESH && !pair.midpoint_ns);
+}
 /* Model the disjoint ownerships at production, not just the number of game
  * textures. AHB completion frees PREVIOUS, never CURRENT; a prior child can
  * still be queued while that transaction awaits its release fence. */
@@ -1143,6 +1224,7 @@ int main(void) {
     cadence(2); cadence(1); late_short(); long_stall(); mode_changes(); fractional_refresh(); disabled_unavailable();
     auto40_policy(); auto40_transitions();
     interpolation_order(); interpolation_late(); interpolation_buffered(); interpolation_boundaries();
+    interpolation_120hz_steady(); interpolation_120hz_edges();
     interpolation_pool(); interpolation_fsr_phase(); interpolation_odin();
     timelines();
     puts("present slots: real30/60 cadence, interpolation order/latency, late-child drops, phase skips, clock/surface boundaries and legacy fallback passed");

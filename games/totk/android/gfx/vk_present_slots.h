@@ -185,31 +185,47 @@ typedef struct {
     vk_present_interp_reason reason;
 } vk_present_interp_pair;
 
+/* Locked 30->60 interpolation supports physical 60 Hz (interval 2, half-step 1)
+ * and 120 Hz (interval 4, half-step 2), matching auto40's refresh bands. */
+static inline unsigned vk_present_interp_expected_interval(uint64_t refresh_ns) {
+    if (refresh_ns >= 16000000 && refresh_ns <= 17300000) return 2;
+    if (refresh_ns >= 8000000 && refresh_ns <= 8650000) return 4;
+    return 0;
+}
+static inline unsigned vk_present_interp_half_step(uint64_t refresh_ns, uint32_t interval) {
+    unsigned expected = vk_present_interp_expected_interval(refresh_ns);
+    return expected && interval == expected ? expected / 2 : 0;
+}
+
 static inline vk_present_interp_pair vk_present_interp_push(vk_present_interp *p,
         int current, uint64_t frame, uint64_t generation, vk_present_slot slot, uint64_t now_ns) {
     vk_present_interp_pair pair = {.real = p->retained, .slot = slot};
+    unsigned expected = vk_present_interp_expected_interval(slot.refresh_ns);
+    uint64_t half_ns = expected ? (uint64_t)(expected / 2) * slot.refresh_ns : 0;
     if (p->retained < 0) pair.reason=VK_INTERP_WARMUP;
     else if (p->generation != generation || frame <= p->frame || frame-p->frame != 1)
         pair.reason=VK_INTERP_ADJACENCY;
     else if (p->slot.mode != VK_PRESENT_SLOTS_ACTIVE || slot.mode != VK_PRESENT_SLOTS_ACTIVE)
         pair.reason=VK_INTERP_CLOCK;
-    else if (p->slot.interval != 2 || slot.interval != 2) pair.reason=VK_INTERP_INTERVAL;
-    else if (p->slot.refresh_ns != slot.refresh_ns || slot.refresh_ns < 16000000 || slot.refresh_ns > 17300000)
+    else if (p->slot.refresh_ns != slot.refresh_ns || !expected)
         pair.reason=VK_INTERP_REFRESH;
-    else if (slot.desired_ns <= p->slot.desired_ns || slot.desired_ns > (uint64_t)INT64_MAX-slot.refresh_ns)
+    else if (p->slot.interval != expected || slot.interval != expected)
+        pair.reason=VK_INTERP_INTERVAL;
+    else if (slot.desired_ns <= p->slot.desired_ns || slot.desired_ns > (uint64_t)INT64_MAX-half_ns)
         pair.reason=VK_INTERP_SLOT;
     /* A late real reservation is not a late child: the delayed older real
-     * precedes this midpoint by one refresh, even when N arrives after it. */
-    else if (now_ns >= slot.desired_ns + slot.refresh_ns) pair.reason=VK_INTERP_LATE;
-    else pair.midpoint_ns=slot.desired_ns+slot.refresh_ns;
+     * precedes this midpoint by half the real period (1 refresh at 60 Hz,
+     * 2 refreshes at 120 Hz), even when N arrives after it. */
+    else if (now_ns >= slot.desired_ns + half_ns) pair.reason=VK_INTERP_LATE;
+    else pair.midpoint_ns=slot.desired_ns+half_ns;
     *p = (vk_present_interp){.retained = current, .frame = frame, .generation = generation, .slot = slot};
     return pair;
 }
 /* Apply a fixed buffered lead after push has made the real-pair decision.
  * Only READY/LATE pairs can produce a child; all other rejection reasons stay
  * rejected, although a valid real reservation still advances with the delay.
- * The delayed real and its copy-open gate move by whole refreshes; its child
- * remains one refresh later. */
+ * The delayed real and its copy-open gate move by whole half-steps; its child
+ * remains one half-step later. */
 static inline vk_present_interp_pair vk_present_interp_buffer(vk_present_interp_pair pair,
         unsigned extra_refreshes, uint64_t now_ns) {
     if (!extra_refreshes) return pair;
@@ -217,25 +233,33 @@ static inline vk_present_interp_pair vk_present_interp_buffer(vk_present_interp_
     if (slot->mode != VK_PRESENT_SLOTS_ACTIVE || !slot->refresh_ns ||
         slot->desired_ns > INT64_MAX || slot->copy_open_ns > INT64_MAX) return pair;
     uint64_t limit = (uint64_t)INT64_MAX;
-    if (extra_refreshes > (limit - slot->desired_ns) / slot->refresh_ns ||
-        extra_refreshes > (limit - slot->copy_open_ns) / slot->refresh_ns) {
+    unsigned step = vk_present_interp_half_step(slot->refresh_ns, slot->interval);
+    if (!step) step = 1;
+    if (slot->refresh_ns > limit / step) {
         pair.midpoint_ns = 0;
         pair.reason = VK_INTERP_SLOT;
         return pair;
     }
-    uint64_t delay = (uint64_t)extra_refreshes * slot->refresh_ns;
+    uint64_t half_ns = (uint64_t)step * slot->refresh_ns;
+    if (extra_refreshes > (limit - slot->desired_ns) / half_ns ||
+        extra_refreshes > (limit - slot->copy_open_ns) / half_ns) {
+        pair.midpoint_ns = 0;
+        pair.reason = VK_INTERP_SLOT;
+        return pair;
+    }
+    uint64_t delay = (uint64_t)extra_refreshes * half_ns;
     slot->desired_ns += delay;
     slot->copy_open_ns += delay;
     if (pair.reason != VK_INTERP_READY && pair.reason != VK_INTERP_LATE) {
         pair.midpoint_ns = 0;
         return pair;
     }
-    if (slot->refresh_ns > limit - slot->desired_ns) {
+    if (half_ns > limit - slot->desired_ns) {
         pair.midpoint_ns = 0;
         pair.reason = VK_INTERP_SLOT;
         return pair;
     }
-    pair.midpoint_ns = slot->desired_ns + slot->refresh_ns;
+    pair.midpoint_ns = slot->desired_ns + half_ns;
     pair.reason = now_ns >= pair.midpoint_ns ? VK_INTERP_LATE : VK_INTERP_READY;
     if (pair.reason == VK_INTERP_LATE) pair.midpoint_ns = 0;
     return pair;
@@ -244,12 +268,16 @@ static inline vk_present_interp_pair vk_present_interp_buffer(vk_present_interp_
 
 
 /* A native return retires this never-shown real through the presenter FIFO.
- * Its preceding child still owns slot+refresh. Never display the retained
+ * Its preceding child still owns slot+half_step. Never display the retained
  * original target (which would reverse time after that child). */
 static inline uint64_t vk_present_interp_child_floor(const vk_present_interp *p) {
-    return p->retained>=0 && p->slot.refresh_ns &&
-        p->slot.desired_ns<=(uint64_t)INT64_MAX-p->slot.refresh_ns ?
-        p->slot.desired_ns+p->slot.refresh_ns : 0;
+    if (p->retained < 0 || !p->slot.refresh_ns) return 0;
+    unsigned step = vk_present_interp_half_step(p->slot.refresh_ns, p->slot.interval);
+    if (!step) step = 1;
+    if (p->slot.refresh_ns > (uint64_t)INT64_MAX / step) return 0;
+    uint64_t half_ns = (uint64_t)step * p->slot.refresh_ns;
+    return p->slot.desired_ns <= (uint64_t)INT64_MAX - half_ns ?
+        p->slot.desired_ns + half_ns : 0;
 }
 static inline int vk_present_interp_leave(vk_present_interp *p) {
     int retained=p->retained;

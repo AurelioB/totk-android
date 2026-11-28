@@ -201,6 +201,7 @@ typedef struct { int interval; } win_t;
 static int g_uncapped, g_paced_hz, g_hz = -1, g_display_mode;
 static int g_use_guest_ticks;
 static int g_uncapped_display_lock, g_uncapped_display_slots, g_uncapped_display_margin;
+static int g_hz_explicit;
 static unsigned g_fps_auto_ticks;
 static uint64_t actual_refresh;
 static int mfx_enabled(void) { return MFX_OFF; }
@@ -366,8 +367,50 @@ int main(void) {
     actual_refresh = 8325000; g_hz = -1;
     assert(present_ticks(&window) == 4);
     /* Locked frame generation supplies a 60 Hz profile and owns its interval. */
-    assert(!setenv("DM_PRESENT_HZ", "60", 1)); g_hz = -1;
-    assert(present_ticks(&window) == 2);
+    assert(!setenv("DM_PRESENT_HZ", "60", 1));
+    window.interval = 2;
+    const uint64_t capped60[] = {16666667, 16697278};
+    for (unsigned i = 0; i < sizeof capped60 / sizeof *capped60; i++) {
+        actual_refresh = capped60[i]; g_hz = -1;
+        assert(present_ticks(&window) == 2);
+        assert(present_period(&window) == 2 * actual_refresh);
+    }
+    const uint64_t capped120[] = {8325000, 8333333, 8341675};
+    for (unsigned i = 0; i < sizeof capped120 / sizeof *capped120; i++) {
+        actual_refresh = capped120[i]; g_hz = -1;
+        assert(present_ticks(&window) == 2);
+        assert(present_period(&window) == 4 * actual_refresh);
+    }
+    const uint64_t non_mult[] = {11111111, 6944444};
+    for (unsigned i = 0; i < sizeof non_mult / sizeof *non_mult; i++) {
+        actual_refresh = non_mult[i]; g_hz = -1;
+        assert(present_ticks(&window) == 2);
+        assert(present_period(&window) == 2 * 1000000000ull / 60);
+    }
+    /* End-to-end locked framegen chain at 120 Hz: period -> slot interval 4 -> midpoint every 2 refreshes. */
+    actual_refresh = 8333333; g_hz = -1;
+    vk_present_slots fg_slots = {0};
+    vk_present_interp fg_interp = {.retained = -1};
+    uint64_t fg_prev_mid = 0;
+    for (unsigned frame = 0; frame < 8; frame++) {
+        uint64_t cb = 1000000000ull + (uint64_t)frame * 4 * actual_refresh;
+        uint64_t period = present_period(&window);
+        uint32_t slot_itv = vk_present_slots_interval(period / 1e9, actual_refresh);
+        assert(slot_itv == 4);
+        vk_present_slot slot = vk_present_slots_reserve(&fg_slots, 1, cb, actual_refresh, slot_itv, cb + 1000000);
+        vk_present_interp_pair pair = vk_present_interp_push(&fg_interp, (int)(frame % 6), frame + 1, 1, slot, cb + 1000000);
+        if (!frame) {
+            assert(pair.reason == VK_INTERP_WARMUP);
+            continue;
+        }
+        vk_present_interp_pair buffered = vk_present_interp_buffer(pair, 1, cb + 1000000);
+        assert(buffered.reason == VK_INTERP_READY);
+        assert(buffered.midpoint_ns == buffered.slot.desired_ns + 2 * actual_refresh);
+        if (fg_prev_mid) assert(buffered.slot.desired_ns == fg_prev_mid + 2 * actual_refresh);
+        fg_prev_mid = buffered.midpoint_ns;
+    }
+    assert(!setenv("DM_PRESENT_HZ", "0", 1)); g_hz = -1;
+    assert(present_period(&window) == 0);
     return 0;
 }
 '''
