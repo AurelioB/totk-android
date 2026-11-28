@@ -168,6 +168,7 @@ MAIN_TOP_RESUMED = r'''
         main.removeCallbacks(autoReturnInput);
         rapidAutoReturns = 0; autoReturnedAt = -1000; autoReturnBlocked = false;
     }
+    private void requeueAutoReturn() {}
 '''
 
 MAIN_RETURN_INPUT = r'''
@@ -503,6 +504,55 @@ TESTS = r'''
                         + " pending=" + p.returnRequested + " token=" + p.coverFocusToken);
                 break;
             }
+            case "ordinary-wake-optout": {
+                p.focusLogging = true;
+                p.preserveCoverRequested = false; // Isolate ordinary return: preservation is explicitly OFF.
+                p.lifecycle.onActivityPaused(p.owner);
+                SystemClock.now = 1069; p.lifecycle.onActivityResumed(p.owner); p.ownerTopResumed(true);
+                SystemClock.now = 1300; p.launchCover();
+                SystemClock.now = 1316; p.onDisplayChanged(4);
+                SystemClock.now = 1322; p.lifecycle.onActivityResumed(new Activity());
+                SystemClock.now = 1344; p.onDisplayChanged(4);
+                SystemClock.now = 1362; p.ownerTopResumed(false);
+                SystemClock.now = 1400; p.onDisplayChanged(4); // Drops the queued +300 ms ordinary return.
+                SystemClock.now = 1590; p.lifecycle.onActivityResumed(new Activity());
+                require(p.coverFocusToken == 0 && !CoverActivity.top && p.main.delayed.size() == 1,
+                        "opt-out did not retain one ordinary callback after cover cancellation/re-show");
+                CompanionFocusProbe waking = p;
+                p.task.moved = () -> waking.main.post(() -> waking.ownerTopResumed(true));
+                p.main.drain(); p.main.drainDelayed(); p.main.drain();
+                require(p.task.moves == 1 && p.topResumed && SystemClock.now < 2000,
+                        "L2 opt-out ordering did not regain top through the ordinary return");
+                require(p.coverLogs.stream().anyMatch(line -> line.contains("event=ordinary_return_requeued detail=300"))
+                        && p.coverLogs.stream().anyMatch(line -> line.contains("event=ordinary_return_moved detail=17"))
+                        && p.coverLogs.stream().noneMatch(line -> line.contains("event=cover_token_return_moved")),
+                        "ordinary-versus-cover attribution is missing or wrong");
+                break;
+            }
+            case "ordinary-requeue-focus-guard": {
+                p.owner.focused = false; p.ownerTopResumed(false); p.onDisplayChanged(4);
+                p.main.drain(); p.main.drainDelayed();
+                require(p.task.moves == 0 && !p.autoReturnPending && p.ownerLostTopWhileResumed,
+                        "ordinary return bypassed hasWindowFocus or lost the resumed top-loss observation");
+                p.owner.focused = true; p.onDisplayChanged(4);
+                p.main.drain(); p.main.drainDelayed();
+                require(p.task.moves == 1, "later re-show failed to requeue a consumed-but-unfulfilled return");
+                p.ownerTopResumed(true); p.onDisplayChanged(4);
+                require(p.main.delayed.isEmpty() && !p.ownerLostTopWhileResumed,
+                        "top gain failed to end replacement-triggered recovery");
+                break;
+            }
+            case "ordinary-requeue-breaker": {
+                p.ownerTopResumed(false); p.onDisplayChanged(4); p.main.drainDelayed();
+                for (int i = 0; i < 3; i++) {
+                    p.ownerTopResumed(true); SystemClock.now += 100; p.ownerTopResumed(false);
+                    p.onDisplayChanged(4); p.main.drainDelayed();
+                }
+                require(p.task.moves == 3 && p.autoReturnBlocked, "replacement bypassed the rapid-return breaker");
+                p.onDisplayChanged(4); p.onDisplayChanged(4); p.main.drain(); p.main.drainDelayed();
+                require(p.task.moves == 3 && p.main.delayed.isEmpty(), "replacement rearmed a blocked focus fight");
+                break;
+            }
             default: throw new AssertionError("unknown scenario");
         }
         System.out.println("passed " + args[0]);
@@ -603,6 +653,22 @@ class CompanionFocusTests(unittest.TestCase):
 
     def test_same_panel_replacement_keeps_gesture_deferral_and_original_deadline(self):
         self.probe('wake-gesture')
+    def test_l2_with_cover_preservation_off_recovers_through_requeued_ordinary_return(self):
+        self.probe('ordinary-wake-optout')
+
+    def test_requeued_ordinary_return_keeps_window_focus_guard_and_ends_at_top_gain(self):
+        self.probe('ordinary-requeue-focus-guard')
+
+    def test_replacement_cannot_bypass_three_rapid_return_breaker(self):
+        self.probe('ordinary-requeue-breaker')
+
+    def test_ordinary_return_decision_guards_are_byte_identical_to_main(self):
+        source = SOURCE.read_text()
+        current = section(source, '    private boolean returnInputToOwner()', '    private boolean moveInputTaskToFront()')
+        start = '        if (closed || stopped || !resumed || topResumed'
+        self.assertEqual(section(current, start, '        boolean moved ='),
+                         section(MAIN_RETURN_INPUT, start, '        return moveInputTaskToFront();'))
+
 
     def test_deliberate_second_panel_app_after_window_is_identical_to_main(self):
         for scenario in ('post-window-focused', 'post-window-unfocused'):

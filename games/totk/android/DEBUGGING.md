@@ -64,9 +64,12 @@ built-in panel while the owner is resumed. The existing token and 1000 ms uptime
 re-show, recovery still requires that exact cover to be positively top-resumed. Owner top-resumed loss is expected
 and may be repaired; loss of the cover's already-observed top-resumed authority to another activity cancels recovery.
 Owner pause/stop, display removal/selection change, close, expiry and task-identity guards still stop it.
-Ordinary 300 ms auto-return and final companion-touch reclaim are unchanged; this is not a new global wake-reclaim
-policy. Exact `TOTK_COMPANION_WAKE_FOCUS=0` plus restart restores the old window-bound cover behavior;
-unset and other values enable the repair when the cover is enabled. Preview/cover-off paths stay unchanged.
+Ordinary 300 ms auto-return decisions and final companion-touch reclaim are unchanged. After re-show/display change,
+re-queue an ordinary return dropped by replacement if one was pending or the owner lost top while resumed since its
+last top gain, still resumed/non-top, with no gesture/breaker block. Its existing hasWindowFocus, lifecycle, task and
+250 ms coalescing guards decide whether it may move the task. Top gain or pause clears the top-loss observation.
+Exact `TOTK_COMPANION_WAKE_FOCUS=0` plus restart restores the old cover behavior, **not** this ordinary re-queue;
+unset and other values preserve the cover. This is not an unconditional global wake-reclaim policy.
 The startup line `cover wake_focus_preserve=true|false` records the effective policy separately from cover enablement.
 
 **Dual-screen wake routing diagnostic:** exact `TOTK_FOCUS_LOG=1` in `totk.env` enables log-only traces after
@@ -79,12 +82,18 @@ Both include `uptime_ms` (excludes suspend) and `elapsed_ms` (includes suspend),
 each epoch, including device/source, timestamps and pause/stale gates. The next epoch line reports total
 post-pre-dispatch deliveries from the preceding epoch and a separate pre-dispatch-transfer count.
 No per-frame diagnostic is added. A delivered, non-stale event is not itself proof of a guest-visible action.
+Ordinary re-queue logs `event=ordinary_return_requeued detail=300`; successful task-front requests log
+`event=ordinary_return_moved detail=<taskId>` or `event=cover_token_return_moved detail=<coverToken>`.
+They are log-only `TOTK_FOCUS_LOG=1` records; a request is not itself proof that InputDispatcher changed focus.
 
 Thor retained late wakes on the same previous-main build include one pass (cover recovery `moved`) and one
 failure (display 4/Cocoon focused, cover recovery canceled by `dismiss`, companion still visible). In the latter,
 the game resumes first; successive Presentation dismissals cancel cover starts before the launcher regains
 top-resumed, with no subsequent moveTaskToFront. Full dismissal cancels both cover authority and ordinary queued
-return; preserving the cover session removes that cancellation race without inventing authority over the launcher.
+return. Preserving the cover retains its bounded recovery; independently re-queueing ordinary return after re-show
+lets the prior focus-return decision run. In L2 the game input window enters focus at wake +0.303 s and has no
+later leaving event through +0.6–1.0 s; display 4 gains another focused window without removing display 0's focus.
+This supports, but does not directly trace, Java hasWindowFocus being true when the ordinary return should run.
 The exact dismissing callback and near/late timing difference still need device traces. Main-panel taps did not
 recover the failure; native input-window dumps show an empty game touch region even in a passing wake.
 Per-display game window focus alone is not global routing authority. The existing generic automatic-return policy's

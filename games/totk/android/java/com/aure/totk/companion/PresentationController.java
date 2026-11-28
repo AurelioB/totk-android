@@ -53,7 +53,9 @@ public final class PresentationController implements DisplayManager.DisplayListe
     private int rapidAutoReturns;
     private long autoReturnedAt = -1000;
     private boolean autoReturnBlocked, touchInProgress;
+    private boolean autoReturnPending, ownerLostTopWhileResumed;
     private final Runnable autoReturnInput = () -> {
+        autoReturnPending = false;
         traceFocus("automatic_return", 0);
         if (!autoReturnBlocked && !touchInProgress && shown != null && shown.isShowing() && returnInputToOwner())
             autoReturnedAt = SystemClock.uptimeMillis();
@@ -76,6 +78,7 @@ public final class PresentationController implements DisplayManager.DisplayListe
             if (activity == owner) {
                 resumed = false; returnRequested = false;
                 main.removeCallbacks(autoReturnInput);
+                autoReturnPending = false; ownerLostTopWhileResumed = false;
                 traceFocus("owner_paused", 0);
             }
         }
@@ -148,6 +151,7 @@ public final class PresentationController implements DisplayManager.DisplayListe
                 + " cover_token=" + coverFocusToken + " cover_top=" + CoverActivity.isTopResumed(coverFocusToken)
                 + " deadline_ms=" + coverFocusDeadline + " touch=" + touchInProgress
                 + " return_requested=" + returnRequested + " return_at_ms=" + returnRequestedAt
+                + " auto_pending=" + autoReturnPending + " lost_top_resumed=" + ownerLostTopWhileResumed
                 + " auto_blocked=" + autoReturnBlocked + " rapid_returns=" + rapidAutoReturns);
     }
     private void logCover(String message) {
@@ -174,6 +178,7 @@ public final class PresentationController implements DisplayManager.DisplayListe
             return;
         }
         boolean moved = moveInputTaskToFront();
+        if (moved) traceFocus("cover_token_return_moved", token);
         logCover("cover recovery token=" + token + " result=" + (moved ? "moved" : "refused"));
     }
     private boolean coverStartReady() {
@@ -251,20 +256,38 @@ public final class PresentationController implements DisplayManager.DisplayListe
     /** Owners forward Activity.onTopResumedActivityChanged: window focus alone is per-display on multi-resume devices. */
     public void ownerTopResumed(boolean top) {
         topResumed = top;
+        if (top) ownerLostTopWhileResumed = false;
+        else if (resumed) ownerLostTopWhileResumed = true;
         main.removeCallbacks(autoReturnInput);
+        autoReturnPending = false;
         if (top) returnRequested = false;
         else {
             if (SystemClock.uptimeMillis() - autoReturnedAt < 1000) rapidAutoReturns++;
             else rapidAutoReturns = 0;
             if (rapidAutoReturns >= 3) autoReturnBlocked = true;
-            if (!autoReturnBlocked && !touchInProgress) main.postDelayed(autoReturnInput, 300);
+            if (!autoReturnBlocked && !touchInProgress) {
+                autoReturnPending = true;
+                main.postDelayed(autoReturnInput, 300);
+            }
         }
         if (coverRequested && top) main.post(coverRefresh);
         traceFocus("owner_top_resumed", top ? 1 : 0);
     }
     private void resetAutoReturn() {
         main.removeCallbacks(autoReturnInput);
+        autoReturnPending = false;
         rapidAutoReturns = 0; autoReturnedAt = -1000; autoReturnBlocked = false;
+    }
+    /** Window replacement can remove the existing ordinary return before its 300 ms callback runs. */
+    private void requeueAutoReturn() {
+        if (closed || stopped || shown == null || !shown.isShowing()) return;
+        if (resumed && !topResumed && !autoReturnBlocked && !touchInProgress
+                && (autoReturnPending || ownerLostTopWhileResumed)) {
+            main.removeCallbacks(autoReturnInput);
+            autoReturnPending = true;
+            main.postDelayed(autoReturnInput, 300);
+            traceFocus("ordinary_return_requeued", 300);
+        }
     }
     /** Coalesced on the main thread: a display change dismisses and recreates the Presentation in one pass, which must
      * not flash the companion onto the owner's display. Stop/start is not reported: the owner's own display is not
@@ -300,7 +323,9 @@ public final class PresentationController implements DisplayManager.DisplayListe
         if (closed || stopped || !resumed || topResumed
                 || (returnRequested && SystemClock.uptimeMillis() - returnRequestedAt < 250)
                 || !owner.hasWindowFocus() || owner.isFinishing() || owner.isDestroyed()) return false;
-        return moveInputTaskToFront();
+        boolean moved = moveInputTaskToFront();
+        if (moved) traceFocus("ordinary_return_moved", owner.getTaskId());
+        return moved;
     }
     private boolean moveInputTaskToFront() {
         try {
@@ -320,7 +345,6 @@ public final class PresentationController implements DisplayManager.DisplayListe
             returnRequested = true;
             returnRequestedAt = SystemClock.uptimeMillis();
             inputTask.moveToFront();
-            traceFocus("return_move_requested", info.taskId);
             return true;
         } catch (IllegalArgumentException | SecurityException unavailable) {
             returnRequested = false;
@@ -436,6 +460,7 @@ public final class PresentationController implements DisplayManager.DisplayListe
             next.show(); traceFocus("presentation_shown", 0); report();
             // The same token keeps its original deadline and positive cover-top authority requirement.
             if (keepCover && coverFocusToken != 0) main.post(coverReturnInput);
+            requeueAutoReturn();
         }
         catch (WindowManager.InvalidDisplayException unavailable) {
             Log.w("TotkCompanion", "Presentation display disappeared", unavailable);
@@ -448,6 +473,7 @@ public final class PresentationController implements DisplayManager.DisplayListe
         traceFocus("display_changed", id);
         if (preserveCoverRequested) refresh(id == displayId);
         else { if (id == displayId) dismiss(); refresh(); }
+        requeueAutoReturn();
     }
     public void close() {
         closed = true;
