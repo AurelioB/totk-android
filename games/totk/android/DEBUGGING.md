@@ -64,10 +64,17 @@ built-in panel while the owner is resumed. The existing token and 1000 ms uptime
 re-show, recovery still requires that exact cover to be positively top-resumed. Owner top-resumed loss is expected
 and may be repaired; loss of the cover's already-observed top-resumed authority to another activity cancels recovery.
 Owner pause/stop, display removal/selection change, close, expiry and task-identity guards still stop it.
-Ordinary 300 ms auto-return decisions and final companion-touch reclaim are unchanged. After re-show/display change,
-re-queue an ordinary return dropped by replacement if one was pending or the owner lost top while resumed since its
-last top gain, still resumed/non-top, with no gesture/breaker block. Its existing hasWindowFocus, lifecycle, task and
-250 ms coalescing guards decide whether it may move the task. Top gain or pause clears the top-loss observation.
+Ordinary 300 ms auto-return decisions and final companion-touch reclaim are unchanged. Capture only a real,
+still-queued ordinary callback removed by our Presentation replacement. After re-show, consume that dropped
+intent once and, if the current lifecycle/top/showing/gesture/breaker guards permit, restore it with a full
+new 300 ms delay (not the original remaining delay). Reusing a window does not restore or postpone a timer.
+A completed/refused attempt is never retried merely because window focus later returns or a display changes.
+Pause, stop, close, top gain and actual display removal clear pending/dropped intent. Restored attempts use
+the same runnable and update the existing successful-return timing/breaker accounting.
+Consuming a cover token cancels pending/dropped ordinary recovery before any move/coalescing decision;
+a successful ordinary move cancels pending cover recovery too. Delayed top-gain acknowledgment therefore
+cannot turn those two paths into two moves for the same recovery intent. Existing hasWindowFocus, task,
+lifecycle, 250 ms coalescing and rapid-return-breaker decisions are not relaxed.
 Exact `TOTK_COMPANION_WAKE_FOCUS=0` plus restart restores the old cover behavior, **not** this ordinary re-queue;
 unset and other values preserve the cover. This is not an unconditional global wake-reclaim policy.
 The startup line `cover wake_focus_preserve=true|false` records the effective policy separately from cover enablement.

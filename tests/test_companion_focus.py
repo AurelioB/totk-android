@@ -532,14 +532,14 @@ TESTS = r'''
             case "ordinary-requeue-focus-guard": {
                 p.owner.focused = false; p.ownerTopResumed(false); p.onDisplayChanged(4);
                 p.main.drain(); p.main.drainDelayed();
-                require(p.task.moves == 0 && !p.autoReturnPending && p.ownerLostTopWhileResumed,
-                        "ordinary return bypassed hasWindowFocus or lost the resumed top-loss observation");
+                require(p.task.moves == 0 && !p.autoReturnPending && !p.droppedReturn,
+                        "ordinary return bypassed hasWindowFocus or retained a consumed attempt");
                 p.owner.focused = true; p.onDisplayChanged(4);
                 p.main.drain(); p.main.drainDelayed();
-                require(p.task.moves == 1, "later re-show failed to requeue a consumed-but-unfulfilled return");
+                require(p.task.moves == 0 && p.main.delayed.isEmpty(),
+                        "replacement invented a retry after the ordinary attempt had already been consumed");
                 p.ownerTopResumed(true); p.onDisplayChanged(4);
-                require(p.main.delayed.isEmpty() && !p.ownerLostTopWhileResumed,
-                        "top gain failed to end replacement-triggered recovery");
+                require(p.main.delayed.isEmpty() && !p.droppedReturn, "top gain failed to clear dropped intent");
                 break;
             }
             case "ordinary-requeue-breaker": {
@@ -551,6 +551,79 @@ TESTS = r'''
                 require(p.task.moves == 3 && p.autoReturnBlocked, "replacement bypassed the rapid-return breaker");
                 p.onDisplayChanged(4); p.onDisplayChanged(4); p.main.drain(); p.main.drainDelayed();
                 require(p.task.moves == 3 && p.main.delayed.isEmpty(), "replacement rearmed a blocked focus fight");
+                break;
+            }
+            case "review-stale-intent": {
+                p.owner.focused = false; p.ownerTopResumed(false);
+                p.main.drainDelayed();
+                p.owner.focused = true; SystemClock.now += 5000;
+                Presentation previous = p.shown;
+                p.onDisplayChanged(0);
+                require(p.shown == previous, "review requires no window replacement");
+                p.main.drainDelayed();
+                System.out.println("review moves=" + p.task.moves);
+                break;
+            }
+            case "review-unacknowledged-loop": {
+                p.ownerTopResumed(false); p.main.drainDelayed();
+                for (int i = 0; i < 5; i++) {
+                    SystemClock.now += 100; p.onDisplayChanged(0); p.main.drainDelayed();
+                }
+                System.out.println("review moves=" + p.task.moves + " rapid=" + p.rapidAutoReturns + " blocked=" + p.autoReturnBlocked);
+                break;
+            }
+            case "review-cover-ordinary-duplicate": {
+                p.preserveCoverRequested = true; p.launchCover();
+                p.ownerTopResumed(false); p.onDisplayChanged(4);
+                p.coverTop(true); p.main.drain();
+                require(p.task.moves == 1, "expected first cover-authorized move");
+                require(!p.autoReturnPending && !p.droppedReturn && p.main.delayed.isEmpty(),
+                        "cover consumption left an ordinary callback pending");
+                p.main.drainDelayed(); // Withhold owner top-gain ack beyond the 250 ms coalescer.
+                System.out.println("review moves=" + p.task.moves);
+                break;
+            }
+            case "review-requeue-admission": {
+                for (String guard : new String[]{"paused", "top", "breaker", "touch", "not-showing", "missing", "stopped", "closed"}) {
+                    p = new CompanionFocusProbe(); p.ownerTopResumed(false);
+                    p.dismissPresentation(); p.shown = p.new TouchPresentation(); p.displayId = 4;
+                    switch (guard) {
+                        case "paused": p.lifecycle.onActivityPaused(p.owner); break;
+                        case "top": p.ownerTopResumed(true); break;
+                        case "breaker": p.autoReturnBlocked = true; break;
+                        case "touch": p.touchInProgress = true; break;
+                        case "not-showing": p.shown.showing = false; break;
+                        case "missing": p.shown = null; break;
+                        case "stopped": p.stopped = true; break;
+                        case "closed": p.closed = true; break;
+                    }
+                    p.requeueAutoReturn(); p.main.drain(); p.main.drainDelayed();
+                    require(p.task.moves == 0 && p.main.delayed.isEmpty() && !p.droppedReturn,
+                            "admission bypassed or deferred intent for " + guard);
+                }
+                System.out.println("review admission=guarded");
+                break;
+            }
+            case "ordinary-before-cover-delayed-ack": {
+                p.preserveCoverRequested = true; p.launchCover();
+                p.ownerTopResumed(false); p.onDisplayChanged(4);
+                p.main.drain(); p.main.drainDelayed();
+                require(p.task.moves == 1 && p.coverFocusToken == 0, "ordinary move did not consume cover recovery");
+                SystemClock.now += 400; p.coverTop(true); p.main.drain(); p.main.drainDelayed();
+                require(p.task.moves == 1, "late cover callback duplicated an unacknowledged ordinary move");
+                break;
+            }
+            case "dropped-intent-cleared": {
+                for (String action : new String[]{"pause", "stop", "top"}) {
+                    p = new CompanionFocusProbe(); p.ownerTopResumed(false); p.dismissPresentation();
+                    require(p.droppedReturn && !p.autoReturnPending, "expected a real dropped callback");
+                    switch (action) {
+                        case "pause": p.lifecycle.onActivityPaused(p.owner); break;
+                        case "stop": p.lifecycle.onActivityStopped(p.owner); break;
+                        case "top": p.ownerTopResumed(true); break;
+                    }
+                    require(!p.droppedReturn && !p.autoReturnPending, "lifecycle/top change retained dropped intent");
+                }
                 break;
             }
             default: throw new AssertionError("unknown scenario");
@@ -653,6 +726,7 @@ class CompanionFocusTests(unittest.TestCase):
 
     def test_same_panel_replacement_keeps_gesture_deferral_and_original_deadline(self):
         self.probe('wake-gesture')
+
     def test_l2_with_cover_preservation_off_recovers_through_requeued_ordinary_return(self):
         self.probe('ordinary-wake-optout')
 
@@ -676,6 +750,31 @@ class CompanionFocusTests(unittest.TestCase):
                 candidate = self.command([self.java, '-cp', self.work, 'CompanionFocusProbe', scenario])
                 baseline = self.command([self.java, '-cp', self.work, 'MainFocusProbe', scenario])
                 self.assertEqual(candidate.stdout, baseline.stdout)
+
+    def compare_main(self, scenario, expected):
+        results = [self.command([self.java, '-cp', self.work, kind, scenario]).stdout
+                   for kind in ('CompanionFocusProbe', 'MainFocusProbe')]
+        for result in results:
+            self.assertIn(expected, result)
+        self.assertEqual(*results)
+
+    def test_review_refused_intent_does_not_retry_on_unrelated_display_change(self):
+        self.compare_main('review-stale-intent', 'review moves=0')
+
+    def test_review_unacknowledged_request_does_not_retry_without_new_top_loss(self):
+        self.compare_main('review-unacknowledged-loop', 'review moves=1 rapid=0 blocked=false')
+
+    def test_review_cover_move_consumes_ordinary_timer_before_delayed_ack(self):
+        self.compare_main('review-cover-ordinary-duplicate', 'review moves=1')
+
+    def test_review_requeue_admission_matrix(self):
+        self.compare_main('review-requeue-admission', 'review admission=guarded')
+
+    def test_ordinary_move_consumes_later_cover_callback_with_delayed_ack(self):
+        self.probe('ordinary-before-cover-delayed-ack')
+
+    def test_pause_stop_and_top_gain_clear_dropped_intent(self):
+        self.probe('dropped-intent-cleared')
 
 
 class NativeInputFocusTests(unittest.TestCase):

@@ -40,8 +40,10 @@ the game version it runs is shown separately. versionCode = major × 10000 + min
   Wake-time display changes no longer cancel that recovery merely by rebuilding the companion window.
   Recovery still requires our live cover's top-resumed authority within the original 1000 ms deadline.
   Other-app focus guards, ordinary automatic-return decisions and companion touch stay unchanged.
-  Re-queue the existing 300 ms ordinary return after our Presentation replacement drops it, while the
-  resumed owner still lacks top-resumed state; keep its focus guard, coalescing and anti-fight breaker.
+  Restore only a still-queued 300 ms ordinary return actually canceled by our window replacement, once after
+  re-show with a fresh full 300 ms delay; never retry consumed/refused intent on an unrelated display event.
+  Cover-token consumption cancels ordinary recovery; an ordinary move consumes pending cover recovery,
+  so delayed top-gain acknowledgments cannot duplicate a recovery through the other path.
   Exact `TOTK_COMPANION_WAKE_FOCUS=0` restores the old cover behavior but leaves ordinary re-queue enabled.
 - Ignore reserved save-set root metadata when exporting, syncing, backing up or importing saves (#19).
   Matching is case-sensitive: `totk-native-saves.json`, its `.tmp` and the `TotK Native saves` wrapper
