@@ -2524,7 +2524,7 @@ is safe, and adding its row here. Each switch's per-300 report shows the value i
   interaction, not which panel hosts gameplay. They deliberately do not override an ON game display
   on a dual-screen handheld. Turning off only the companion panel does not pause gameplay; companion
   Presentation/cover lifecycle and focus recovery are unchanged. A built-in owner temporarily bypasses
-  this facet if an awake, valid, public external display is advertised in DISPLAY_CATEGORY_PRESENTATION.
+  this facet if a currently ON, valid, public external display is advertised in DISPLAY_CATEGORY_PRESENTATION.
   The built-in primary display and companion pair are excluded using the existing DisplayClass product
   metadata/PNP policy. An external owner always follows its own state, even with other outputs connected.
   Android exposes candidate displays, not whether they actually show/mirror this game: this conservative
@@ -2536,6 +2536,11 @@ is safe, and adding its row here. Each switch's per-300 report shows the value i
   Exact `TOTK_PAUSE_ON_DISPLAY_OFF=0` in `totk.env`, then restart, disables only the display facet
   (no observer registration); unset/other values keep it on. The startup
   log records the raw request, enabled state and external-output rule. See developer settings.
+  Effective decisions are also logged once per owner/output/reason change as `[totk-app] display-sleep
+  decision=... owner=... external=... facet-paused=... game-paused=...` in the native log.
+  Connection alone or VR does not qualify an output; sleeping/unplugging the last ON candidate lets an
+  OFF owner's pause apply after debounce. An idle external output still reporting ON may still bypass;
+  this is now explicitly logged, not proof of actual mirrored content.
   Vendor sleep reporting neither lifecycle pause nor an off/dozing game display is not covered. No new
   wake lock, service, importance binding or permission is added. Charging/ADB `stayon` may prevent automatic
   display sleep; a real power-key display-state transition still decides. KEEP_SCREEN_ON is only a window

@@ -119,15 +119,20 @@ presentation) and the diagnostic switches in [games/totk/android/DEBUGGING.md](.
 The game's own display OFF/DOZE/DOZE_SUSPEND/ON_SUSPEND state pauses after 250 ms of stability;
 ON/VR clears that facet after 250 ms. Activity and focus pauses remain independent. Display identity is
 resampled on configuration/resume, window layout/reattachment and DisplayManager callbacks, so a move
-does not retain another panel's sleep state. No autosave or process-survival guarantee is added.
+does not retain another panel's sleep state. Layout listeners register only on attached live trees,
+idempotently across attach/merge; teardown removes the registration from the tree that holds it.
+No autosave or process-survival guarantee is added.
 
-For a primary/built-in owner only, an awake ON/VR public, valid external display advertised in
+For a primary/built-in owner only, a currently ON public, valid external display advertised in
 `DisplayManager.DISPLAY_CATEGORY_PRESENTATION` bypasses this new facet. The default built-in panel and the
 built-in second-panel pair identified by the existing `DisplayClass` product-info/PNP policy do not
 qualify. If the activity itself owns an external display, that owner's sleep still pauses the game.
 This is conservative detection of an available output, **not proof of mirroring or displayed content**:
-an unrelated public virtual/recording/external output can also bypass. Private, off or suspended
-displays do not qualify. The default owner is presumed internal only when product info is absent;
+an unrelated public virtual/recording/external output can also bypass while it stays ON. Connection
+alone, VR, private, off or suspended displays do not qualify. State is sampled when the owner turns
+off and rechecked for display-state/hotplug changes and before committing the debounced decision:
+unplugging or sleeping the last eligible output lets the pause apply to an OFF owner.
+The default owner is presumed internal only when product info is absent;
 explicit external product info still makes it follow its own power state. Vendor mirrors absent from
 that category and inaccurate/missing product info cannot be reliably detected; same-vendor PNP heuristics
 can misclassify a display. An explicitly external default display can itself qualify as an output for
@@ -135,6 +140,12 @@ a different built-in owner. An already-confirmed sleep can also clear for such a
 same owner's state is UNKNOWN. For frozen visible HDMI/USB-C DP/cast gameplay, use
 `TOTK_PAUSE_ON_DISPLAY_OFF=0` and restart as a firmware escape hatch.
 With the override, ordinary `onPause`/`onStop` and single-display/modal-focus pause still apply.
+
+The canonical native `totk.log` records effective `display-sleep decision=...` changes with owner and
+external display IDs: `pause-applied`, `skipped-external`, `awake`, `opt-out`, or `unknown-retained`.
+The line distinguishes this facet from the combined game's pause state. Repeated unchanged callbacks
+do not repeat it; OFF/ON candidates and external-skip decisions wait for the 250 ms debounce. An idle
+output still reporting ON can still bypass indefinitely, but its ID and effective skip are now explicit.
 
 Device qualification must include moves between already-ON/OFF panels, disconnect/reconnect, mirrored
 and external-owned HDMI/DP/casting, private/virtual outputs, initial-OFF startup and ordinary sleep.

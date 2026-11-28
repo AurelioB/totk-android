@@ -2520,10 +2520,22 @@ void runtime_android_game_display_paused(JNIEnv *env, jclass cls, jboolean pause
     game_display_paused = !!paused;
     android_game_pause_update();
 }
+void runtime_android_game_display_decision(JNIEnv *env, jclass cls, int owner, int external, int decision) {
+    (void)env; (void)cls;
+    static int logged, last_owner, last_external, last_decision;
+    if (logged && owner == last_owner && external == last_external && decision == last_decision) return;
+    logged = 1; last_owner = owner; last_external = external; last_decision = decision;
+    const char *reason = decision == 0 ? "awake" : decision == 1 ? "pause-applied" :
+        decision == 2 ? "skipped-external" : decision == 3 ? "opt-out" : "unknown-retained";
+    fprintf(stderr, "[totk-app] display-sleep decision=%s owner=%d external=%d facet-paused=%d game-paused=%d\n",
+            reason, owner, external, decision == 1, runtime_android_game_paused());
+}
 jboolean runtime_android_game_display_pause_enabled(JNIEnv *env, jclass cls) {
     (void)env; (void)cls;
     const char *option = getenv("TOTK_PAUSE_ON_DISPLAY_OFF");
-    return !option || strcmp(option, "0") ? JNI_TRUE : JNI_FALSE;
+    int enabled = !option || strcmp(option, "0");
+    if (!enabled) runtime_android_game_display_decision(env, cls, -1, -1, 3);
+    return enabled ? JNI_TRUE : JNI_FALSE;
 }
 /* Top-resumed is global; window focus is per-display. Clear held/queued input
  * when controller routing changes, without altering the background-pause facets. */

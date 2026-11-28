@@ -40,6 +40,7 @@ void runtime_android_game_focus(JNIEnv *env, jclass cls, jboolean focused, jbool
 void runtime_android_game_input_focus(JNIEnv *env, jclass cls, jboolean top);
 void runtime_android_game_display_paused(JNIEnv *env, jclass cls, jboolean paused);
 jboolean runtime_android_game_display_pause_enabled(JNIEnv *env, jclass cls);
+void runtime_android_game_display_decision(JNIEnv *env, jclass cls, int owner, int external, int decision);
 /* feedback_android.c: the game's rumble and six-axis sensor */
 void runtime_android_motion(JNIEnv *env, jclass cls, jfloat ax, jfloat ay, jfloat az, jfloat gx, jfloat gy, jfloat gz);
 void runtime_android_motion_live(JNIEnv *env, jclass cls, jboolean on, jstring source);
@@ -219,6 +220,7 @@ __attribute__((visibility("default"))) jint JNI_OnLoad(JavaVM *vm, void *reserve
             {"nativeGameInputFocus", "(Z)V", (void *)runtime_android_game_input_focus},
             {"nativeGameDisplayPaused", "(Z)V", (void *)runtime_android_game_display_paused},
             {"nativeGameDisplayPauseEnabled", "()Z", (void *)runtime_android_game_display_pause_enabled},
+            {"nativeGameDisplayDecision", "(III)V", (void *)runtime_android_game_display_decision},
             {"nativeMotion", "(FFFFFF)V", (void *)runtime_android_motion},
             {"nativeMotionLive", "(ZLjava/lang/String;)V", (void *)runtime_android_motion_live},
             {"nativeFeedbackEnabled", "()I", (void *)runtime_android_feedback_enabled},

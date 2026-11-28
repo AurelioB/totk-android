@@ -59,6 +59,8 @@ public class Window {
         'public boolean attached', 'public android.view.ViewTreeObserver tree=new android.view.ViewTreeObserver();public android.view.ViewTreeObserver getViewTreeObserver(){return tree;}'
         'public interface OnAttachStateChangeListener {void onViewAttachedToWindow(View v);void onViewDetachedFromWindow(View v);}'
         'public OnAttachStateChangeListener attach;public void addOnAttachStateChangeListener(OnAttachStateChangeListener l){attach=l;}public void removeOnAttachStateChangeListener(OnAttachStateChangeListener l){attach=null;}'
+        'public void mergeWindowTree(){android.view.ViewTreeObserver live=new android.view.ViewTreeObserver();live.merge(tree);tree=live;}'
+        'public void attachWindow(){mergeWindowTree();attached=true;if(attach!=null)attach.onViewAttachedToWindow(this);}'
         'public Display getDisplay(){return Display.own;}public AttachedSurfaceControl getRootSurfaceControl(){return null;}public boolean attached'),
     'android/view/Display.java': '''package android.view;
 public class Display {public static final int DEFAULT_DISPLAY=0,FLAG_PRIVATE=4,STATE_UNKNOWN=0,STATE_OFF=1,STATE_ON=2,STATE_DOZE=3,STATE_DOZE_SUSPEND=4,STATE_VR=5,STATE_ON_SUSPEND=6;
@@ -88,9 +90,14 @@ public class DeviceProductInfo {final int sink;final String pnp;
     'android/view/ViewTreeObserver.java': '''package android.view;
 public class ViewTreeObserver {
  public interface OnGlobalLayoutListener {void onGlobalLayout();}
- public OnGlobalLayoutListener listener;public boolean isAlive(){return true;}
- public void addOnGlobalLayoutListener(OnGlobalLayoutListener l){listener=l;}public void removeOnGlobalLayoutListener(OnGlobalLayoutListener l){if(listener==l)listener=null;}
- public void dispatch(){if(listener!=null)listener.onGlobalLayout();}
+ public OnGlobalLayoutListener listener;private boolean alive=true;
+ private final java.util.List<OnGlobalLayoutListener> listeners=new java.util.ArrayList<>();
+ private void live(){if(!alive)throw new IllegalStateException("dead ViewTreeObserver");}
+ public boolean isAlive(){return alive;}public int count(){return listeners.size();}
+ public void addOnGlobalLayoutListener(OnGlobalLayoutListener l){live();listeners.add(l);listener=listeners.get(0);}
+ public void removeOnGlobalLayoutListener(OnGlobalLayoutListener l){live();listeners.remove(l);listener=listeners.isEmpty()?null:listeners.get(0);}
+ public void merge(ViewTreeObserver from){live();from.live();listeners.addAll(from.listeners);from.alive=false;listener=listeners.isEmpty()?null:listeners.get(0);}
+ public void dispatch(){live();for(OnGlobalLayoutListener l:new java.util.ArrayList<>(listeners))l.onGlobalLayout();}
 }''',
     'android/os/Handler.java': hold.STUBS['android/os/Handler.java'].replace(
         'public boolean postDelayed', 'public boolean post(Runnable r){return postDelayed(r,0);}public boolean postDelayed'),
@@ -132,6 +139,39 @@ public class StartupProbe {
  static native void start(TotkActivity a,byte[] log,byte[] data,boolean held);
  static native void handoff();static native int flushes();static native boolean paused();
  static native int transitions();static native void facets(int mask);
+ static native int decision(int field);
+ static void observerAttached(TotkActivity a){
+  android.view.View v=a.window.decor;android.view.ViewTreeObserver floating=v.tree;
+  v.attachWindow();
+  check(!floating.isAlive()&&v.tree.count()==1,"floating merge duplicated initial listener");
+  v.attach.onViewAttachedToWindow(v);check(v.tree.count()==1,"repeated attach duplicated listener");
+  android.view.ViewTreeObserver previous=v.tree;v.mergeWindowTree();
+  v.attach.onViewAttachedToWindow(v);
+  check(!previous.isAlive()&&v.tree.count()==1,"dead observer transfer duplicated listener");
+ }
+ static void decisionChecks(TotkActivity a)throws Exception{
+  ProbeUi.run(()->{
+   android.hardware.display.DisplayManager dm=android.hardware.display.DisplayManager.instance;
+   android.view.Display output=new android.view.Display(8,2,-1,null);
+   dm.presentations=new android.view.Display[]{output};int n=decision(0);
+   screen(1);Handler.advance(249);check(decision(0)==n,"candidate decision logged before debounce");
+   Handler.advance(1);check(!paused()&&decision(0)==n+1&&decision(2)==8&&decision(3)==2,"external skip not logged");
+   for(int i=0;i<5;i++){dm.change(8);a.window.decor.tree.dispatch();}
+   Handler.advance(300);check(decision(0)==n+1,"unchanged external decision logged twice");
+   output.state=5;dm.change(8);Handler.advance(250);
+   check(paused()&&decision(0)==n+2&&decision(3)==1,"VR-only output bypassed sleep");
+   output.state=2;dm.change(8);Handler.advance(250);check(!paused()&&decision(0)==n+3,"ON output not re-evaluated");
+   output.state=1;dm.change(8);Handler.advance(250);check(paused()&&decision(0)==n+4,"external sleep failed to apply pause");
+   dm.presentations=new android.view.Display[0];dm.listener.onDisplayRemoved(8);Handler.advance(250);
+   check(decision(0)==n+4,"removing already-OFF output duplicated decision");
+   output.id=9;output.state=2;dm.presentations=new android.view.Display[]{output};dm.listener.onDisplayAdded(9);Handler.advance(250);
+   check(!paused()&&decision(0)==n+5&&decision(2)==9,"new bypass output identity not logged");
+   output.flags=android.view.Display.FLAG_PRIVATE;dm.change(9);Handler.advance(250);
+   check(paused()&&decision(0)==n+6,"private output did not restore pause");
+   screen(2);Handler.advance(250);dm.presentations=new android.view.Display[0];
+   check(!paused()&&decision(0)==n+7&&decision(3)==0,"awake decision not logged");
+  });
+ }
  static void screen(int state){android.view.Display.own.state=state;android.hardware.display.DisplayManager.instance.change(0);}
  static void screenChecks(TotkActivity a)throws Exception{
   ProbeUi.run(()->{
@@ -254,7 +294,8 @@ public class StartupProbe {
   ApplicationExitInfo prior=new ApplicationExitInfo();prior.token=token;app.manager.exits.add(prior);
   TotkActivity a=new TotkActivity();NativeActivity.initialize=()->start(a,new File(app.files,"totk.log").toString().getBytes(StandardCharsets.UTF_8),app.files.toString().getBytes(StandardCharsets.UTF_8),held);
   if(args[0].equals("initial"))android.view.Display.own.state=1;
-  ProbeUi.run(()->{a.onCreate(null);a.onResume();a.selectFrameRateHint(120);Handler.advance(0);});
+  if(args[0].equals("observer"))a.window.decor.attached=false;
+  ProbeUi.run(()->{a.onCreate(null);if(args[0].equals("observer"))observerAttached(a);a.onResume();a.selectFrameRateHint(120);Handler.advance(0);});
   await(()->tracked(app));
   // The new native session is tracked before the first presented frame.
   check(PopupWindow.last!=null&&PopupWindow.last.showing,"startup indicator missing");
@@ -283,6 +324,7 @@ public class StartupProbe {
   check(!paused(),"dismiss did not restore game focus");
   if(args[0].equals("screen"))screenChecks(a);
   if(args[0].equals("topology"))topologyChecks(a);
+  if(args[0].equals("decisions"))decisionChecks(a);
   if(args[0].equals("disabled"))ProbeUi.run(()->{
    screen(1);Handler.advance(300);check(!paused()&&a.window.attrs.preferredRefreshRate==120,"opt-out still display-paused");
    check(android.hardware.display.DisplayManager.instance.registered==0&&a.window.decor.attach==null,"opt-out registered observer");
@@ -292,12 +334,12 @@ public class StartupProbe {
   ProbeUi.run(()->{a.onPause();a.onResume();a.onResume();Handler.advance(800);});
   check(AlertDialog.shown==1&&UpdatePrompt.shown==(update?1:0),"duplicate modal after resume");
   check(!PopupWindow.last.showing,"startup indicator resurrected");
-  ProbeUi.run(()->{screen(1);a.onPause();a.onDestroy();Handler.advance(6000);});
+  ProbeUi.run(()->{screen(1);a.onPause();if(args[0].equals("observer"))a.window.decor.mergeWindowTree();a.onDestroy();Handler.advance(6000);});
   check(Handler.pending()==0,"destroy left startup/hold timers");
   System.out.println("passed "+args[0]+" hold="+held);
   check(android.hardware.display.DisplayManager.instance.listener==null
     &&android.hardware.display.DisplayManager.instance.unregistered==(args[0].equals("disabled")?0:1),"destroy leaked display listener");
-  check(a.window.decor.tree.listener==null&&a.window.decor.attach==null,"destroy leaked window listener");
+  check(a.window.decor.tree.count()==0&&a.window.decor.attach==null,"destroy leaked window listener");
   ProbeUi.run(()->{screen(1);Handler.advance(300);});
  }
 }
@@ -305,6 +347,13 @@ public class StartupProbe {
 
 JNI = r'''
 #include "android_exit_notice_jni.h"
+static int decision_calls, decision_owner, decision_external, decision_reason;
+JNIEXPORT void JNICALL Java_com_aure_totk_TotkActivity_nativeGameDisplayDecision(JNIEnv *e,jclass c,jint owner,jint external,jint reason){
+ decision_calls++;decision_owner=owner;decision_external=external;decision_reason=reason;runtime_android_game_display_decision(e,c,owner,external,reason);
+}
+JNIEXPORT jint JNICALL Java_com_aure_totk_StartupProbe_decision(JNIEnv *e,jclass c,jint field){
+ (void)e;(void)c;return field==0?decision_calls:field==1?decision_owner:field==2?decision_external:decision_reason;
+}
 JNIEXPORT void JNICALL Java_com_aure_totk_StartupProbe_start(JNIEnv *e,jclass c,jobject a,jbyteArray l,jbyteArray d,jboolean held){
  (void)c;game_hold.enabled=held;android_boot_update("Starting game",0,0);JavaVM *vm=NULL;(*e)->GetJavaVM(e,&vm);ANativeActivity activity={vm,e,a,33};
  jsize nl=(*e)->GetArrayLength(e,l),nd=(*e)->GetArrayLength(e,d);char *log=calloc((size_t)nl+1,1),*data=calloc((size_t)nd+1,1);
@@ -368,6 +417,11 @@ class AndroidStartupLifecycle(unittest.TestCase):
                 result = exits.Fixture.command([self.java, '-cp', self.classes, 'com.aure.totk.StartupProbe',
                                                mode, case, self.library, held])
                 self.assertIn('passed ' + mode, result.stdout)
+                if mode == 'disabled':
+                    self.assertEqual(result.stderr.count('display-sleep decision=opt-out '), 1)
+                if mode == 'decisions':
+                    self.assertIn('decision=skipped-external owner=0 external=8', result.stderr)
+                    self.assertIn('decision=pause-applied owner=0 external=-1', result.stderr)
 
     def test_indicator_dismisses_before_notice_and_never_reappears(self):
         self.probe('notice')
@@ -383,6 +437,12 @@ class AndroidStartupLifecycle(unittest.TestCase):
 
     def test_display_moves_removal_window_reattach_and_external_visibility_policy(self):
         self.probe('topology')
+
+    def test_floating_observer_merge_repeated_attach_and_dead_tree_cleanup(self):
+        self.probe('observer')
+
+    def test_effective_decisions_log_once_and_require_current_external_on(self):
+        self.probe('decisions')
 
     def test_initial_off_start_and_vr_wake(self):
         self.probe('initial')

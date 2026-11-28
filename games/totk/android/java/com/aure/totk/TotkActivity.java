@@ -62,6 +62,8 @@ public final class TotkActivity extends NativeActivity {
     private static native void nativeGameInputFocus(boolean top);
     private static native void nativeGameDisplayPaused(boolean paused);
     private static native boolean nativeGameDisplayPauseEnabled();
+    /** UI-thread policy log: awake=0, pause-applied=1, external skip=2, opt-out=3, unknown-retained=4. */
+    static native void nativeGameDisplayDecision(int owner, int external, int decision);
     private static native String nativeBootProgress(long[] counts);
 
     /** runtime/frontend_android.c, on this (the UI) thread: the game asks for text (nn::swkbd). TextEntry answers exactly

@@ -24,6 +24,9 @@ the game version it runs is shown separately. versionCode = major × 10000 + min
   owner while an awake public external presentation output may be showing a mirror (not the built-in
   second panel); an external owner still follows its own state. Startup-only `TOTK_PAUSE_ON_DISPLAY_OFF=0`
   restores the previous lifecycle/focus-only behavior for firmware/mirroring quirks; default on.
+  Register layout observers only on attached live trees, with idempotent attach/merge cleanup. Log each
+  effective owner/output pause decision once in the native log; external bypass requires current ON,
+  not connection alone or VR, and sleeping/unplugging that output restores the OFF-owner pause.
 
 ### Setup
 - Explain failed merged-game-data integrity checks and name the IVFC level instead of showing an unexpected
