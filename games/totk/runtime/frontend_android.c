@@ -1722,6 +1722,9 @@ static int start_game(const ANativeActivity *a) {
     snprintf(p, sizeof p, "%s/totk.env", g_data); env_file(p);
     android_driver_env_policy(); /* freeze driver options before any app worker or driver call */
     game_hold.enabled = android_game_hold_enabled(getenv("TOTK_GAME_HOLD"));
+    const char *display_pause = getenv("TOTK_PAUSE_ON_DISPLAY_OFF");
+    fprintf(stderr, "[totk-app] TOTK_PAUSE_ON_DISPLAY_OFF requested=%s enabled=%d (awake public external presentation outputs bypass built-in-owner sleep)\n",
+            display_pause ? display_pause : "unset", !display_pause || strcmp(display_pause, "0") != 0);
     gpu_profile_identity(a);
     log_mirror_start();   /* TOTK_LOGCAT is final now */
     live_ctl_start();     /* after totk.env: its values are the launch values a live "unset" returns to */
@@ -2516,6 +2519,11 @@ void runtime_android_game_display_paused(JNIEnv *env, jclass cls, jboolean pause
     (void)env; (void)cls;
     game_display_paused = !!paused;
     android_game_pause_update();
+}
+jboolean runtime_android_game_display_pause_enabled(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    const char *option = getenv("TOTK_PAUSE_ON_DISPLAY_OFF");
+    return !option || strcmp(option, "0") ? JNI_TRUE : JNI_FALSE;
 }
 /* Top-resumed is global; window focus is per-display. Clear held/queued input
  * when controller routing changes, without altering the background-pause facets. */

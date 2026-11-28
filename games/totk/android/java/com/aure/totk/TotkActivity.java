@@ -61,6 +61,7 @@ public final class TotkActivity extends NativeActivity {
     private static native void nativeGameFocus(boolean focused, boolean singleDisplay);
     private static native void nativeGameInputFocus(boolean top);
     private static native void nativeGameDisplayPaused(boolean paused);
+    private static native boolean nativeGameDisplayPauseEnabled();
     private static native String nativeBootProgress(long[] counts);
 
     /** runtime/frontend_android.c, on this (the UI) thread: the game asks for text (nn::swkbd). TextEntry answers exactly
@@ -194,7 +195,7 @@ public final class TotkActivity extends NativeActivity {
         saves = SaveMirror.Watcher.start(this);
         int given = nativeFeedbackEnabled();   // what start_game gave the game (TOTK_RUMBLE / TOTK_GYRO and the hardware)
         if (given != 0 && !isFinishing()) feedback = new GameFeedback(this, given);
-        displaySleep = new GameDisplaySleep(this, this::displaySleepChanged);
+        if (nativeGameDisplayPauseEnabled()) displaySleep = new GameDisplaySleep(this, this::displaySleepChanged);
         if (!updateChecked) {
             updateChecked = true;
             Updates.check(this, version -> { updateVersion = version; showUpdate(); });
@@ -258,6 +259,7 @@ public final class TotkActivity extends NativeActivity {
         // Moving a task with the menu on top must not bring its background game back over the menu.
         if (resumed) ensureMainDisplay();
         if (companion != null && getDisplay() != null) companion.onDisplayChanged(getDisplay().getDisplayId());
+        if (displaySleep != null) displaySleep.refresh();
     }
     @Override protected void onResume() {
         super.onResume();

@@ -20,6 +20,10 @@ the game version it runs is shown separately. versionCode = major × 10000 + min
   that leave the activity resumed (#9). Debounce display transitions by 250 ms, withdraw the refresh
   preference while asleep, and request one save-mirror flush per sleep/stop interval. A sleeping second
   panel alone does not pause the game; waking cannot undo an activity/focus pause.
+  Resample and re-key on activity/window display moves and removal. Skip this new facet for a built-in
+  owner while an awake public external presentation output may be showing a mirror (not the built-in
+  second panel); an external owner still follows its own state. Startup-only `TOTK_PAUSE_ON_DISPLAY_OFF=0`
+  restores the previous lifecycle/focus-only behavior for firmware/mirroring quirks; default on.
 
 ### Setup
 - Explain failed merged-game-data integrity checks and name the IVFC level instead of showing an unexpected

@@ -95,6 +95,7 @@ Everything not in the menu is a developer switch. A selection:
 | `TOTK_MAP_WARN=0` | Startup-only opt-out of the default-on, best-effort game-process map warning (unset or `1`). Own scans use 60/20/5 s below 40% / 60% / above, with hysteresis, activity/jump tightening and fresh lag-sample reuse. Reduces warning overhead, not mapping growth; warning can be late. Log at 80%, notice at 88%, clear below 84%; does not prevent the map-limit abort. `0` starts no sampler for this feature; `2` (trace) / `3` (TEST-ONLY) remain opt-in. No menu/settings migration. See [APP.md](../games/totk/android/APP.md#process-map-limit-warning-default-on). |
 | `TOTK_MAP_WARN_TEST_BAND=slow\|medium\|fast` | TEST ONLY with `TOTK_MAP_WARN=2`: force the 60/20/5-second band at safe low occupancy; default unset = adaptive. Modes 1/3 ignore it. Counts and 80/88/84 notice policy stay real; activity can still advance an evaluation. Remove after testing; never force slow near the limit. |
 | `TOTK_COMPANION=0` | Disables the second-screen companion at runtime (no controller, display listener or poller is started). |
+| `TOTK_PAUSE_ON_DISPLAY_OFF=0` | Startup-only opt-out of default-on owner-display sleep pause (#9). Exact `0` restores lifecycle/focus-only pause and registers no display/window observer; unset and other values keep it on. Set in `totk.env`, not the menu or `settings.env`, then restart. Startup logs the raw request, enabled state and conservative external-output bypass described below. |
 | `TOTK_COMPANION_LOG=1` | Logs each companion status change and the first full snapshot to `totk.log`. |
 | `TOTK_INPUT_LOG=1` | Logs each **−** / **R** overlay-chord decision as `[chord] …`. |
 | `TOTK_VK_SHOT=300` | Saves every 300th frame as a screenshot. |
@@ -112,6 +113,33 @@ The complete, current list of switches with their status and evidence is in
 [games/totk/android/APP.md](../games/totk/android/APP.md) (the *Integration opt-in qualification index* under
 [Device profiles](../games/totk/android/APP.md#device-profiles), and the sections on the picture, frame rate and
 presentation) and the diagnostic switches in [games/totk/android/DEBUGGING.md](../games/totk/android/DEBUGGING.md).
+
+### Display-sleep pause and mirrored output
+
+The game's own display OFF/DOZE/DOZE_SUSPEND/ON_SUSPEND state pauses after 250 ms of stability;
+ON/VR clears that facet after 250 ms. Activity and focus pauses remain independent. Display identity is
+resampled on configuration/resume, window layout/reattachment and DisplayManager callbacks, so a move
+does not retain another panel's sleep state. No autosave or process-survival guarantee is added.
+
+For a primary/built-in owner only, an awake ON/VR public, valid external display advertised in
+`DisplayManager.DISPLAY_CATEGORY_PRESENTATION` bypasses this new facet. The default built-in panel and the
+built-in second-panel pair identified by the existing `DisplayClass` product-info/PNP policy do not
+qualify. If the activity itself owns an external display, that owner's sleep still pauses the game.
+This is conservative detection of an available output, **not proof of mirroring or displayed content**:
+an unrelated public virtual/recording/external output can also bypass. Private, off or suspended
+displays do not qualify. The default owner is presumed internal only when product info is absent;
+explicit external product info still makes it follow its own power state. Vendor mirrors absent from
+that category and inaccurate/missing product info cannot be reliably detected; same-vendor PNP heuristics
+can misclassify a display. An explicitly external default display can itself qualify as an output for
+a different built-in owner. An already-confirmed sleep can also clear for such an output while the
+same owner's state is UNKNOWN. For frozen visible HDMI/USB-C DP/cast gameplay, use
+`TOTK_PAUSE_ON_DISPLAY_OFF=0` and restart as a firmware escape hatch.
+With the override, ordinary `onPause`/`onStop` and single-display/modal-focus pause still apply.
+
+Device qualification must include moves between already-ON/OFF panels, disconnect/reconnect, mirrored
+and external-owned HDMI/DP/casting, private/virtual outputs, initial-OFF startup and ordinary sleep.
+Host framework doubles cannot establish what a vendor physically shows or reports.
+
 
 ### Quick-menu capture fix
 

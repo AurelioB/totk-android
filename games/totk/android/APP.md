@@ -2510,8 +2510,10 @@ is safe, and adding its row here. Each switch's per-300 report shows the value i
   The game's own display also supplies an independent sleep facet (#9), even when Android leaves the
   activity resumed. `GameDisplaySleep` observes `DisplayManager` on the UI thread from creation (after
   native loading) through destruction. OFF, DOZE, DOZE_SUSPEND and ON_SUSPEND pause after 250 ms stable;
-  ON and VR wake after the same debounce. UNKNOWN/unavailable states cancel a pending change, not the
-  last confirmed state. Refresh-mode notifications do not postpone an already pending stable state.
+  ON and VR wake after the same debounce. UNKNOWN cancels a pending change and retains a confirmed state
+  only on the same valid owner. Configuration, resume, decor layout/reattachment and display callbacks
+  resample the current owner and re-key debounce by display ID. Removal or an UNKNOWN new owner clears
+  stale authority from the previous panel. Refresh notifications do not postpone a pending stable state.
   Lifecycle, single-display focus and display sleep are ORed: only clearing all three resumes.
   Sleep withdraws the Java refresh preference and pauses feedback/startup UI; wake restores them only
   while resumed. It requests the same asynchronous save-mirror flush as stop, once per sleep/stop
@@ -2521,11 +2523,23 @@ is safe, and adding its row here. Each switch's per-300 report shows the value i
   Global SCREEN_OFF/SCREEN_ON broadcasts and `PowerManager.isInteractive()` describe global power/
   interaction, not which panel hosts gameplay. They deliberately do not override an ON game display
   on a dual-screen handheld. Turning off only the companion panel does not pause gameplay; companion
-  Presentation/cover lifecycle and focus recovery are unchanged. Vendor sleep that reports neither
-  lifecycle pause nor an off/dozing game display is not covered. No new wake lock, service, importance
-  binding, permission or experimental opt-out is added: this extends the existing default pause policy,
-  not the opt-in Settings hold. Charging/ADB `stayon` may prevent automatic display sleep; a real power-key
-  display-state transition still decides. KEEP_SCREEN_ON is only a window idle-timeout request.
+  Presentation/cover lifecycle and focus recovery are unchanged. A built-in owner temporarily bypasses
+  this facet if an awake, valid, public external display is advertised in DISPLAY_CATEGORY_PRESENTATION.
+  The built-in primary display and companion pair are excluded using the existing DisplayClass product
+  metadata/PNP policy. An external owner always follows its own state, even with other outputs connected.
+  Android exposes candidate displays, not whether they actually show/mirror this game: this conservative
+  rule also bypasses for an unrelated awake public virtual/external output. Private, off, suspended and
+  unadvertised outputs do not qualify; hidden vendor mirrors cannot be detected, and misleading/missing
+  product metadata can misclassify a panel; a metadata-less default owner is presumed internal, whereas
+  explicit external product info wins. An explicitly external default output can qualify for another
+  built-in owner; an available external output also clears a confirmed same-owner sleep during UNKNOWN.
+  Exact `TOTK_PAUSE_ON_DISPLAY_OFF=0` in `totk.env`, then restart, disables only the display facet
+  (no observer registration); unset/other values keep it on. The startup
+  log records the raw request, enabled state and external-output rule. See developer settings.
+  Vendor sleep reporting neither lifecycle pause nor an off/dozing game display is not covered. No new
+  wake lock, service, importance binding or permission is added. Charging/ADB `stayon` may prevent automatic
+  display sleep; a real power-key display-state transition still decides. KEEP_SCREEN_ON is only a window
+  idle-timeout request.
   Pausing retains the game in memory; Android can still kill it. Save flush never blocks the UI, and
   existing ordinary-pause clock, frame-step reset and audio pause/flush/prefill paths are reused unchanged.
 - **Save signals.** `fs_host.c` creates `<private>/state/save-busy` on the first change to save data and, on the
