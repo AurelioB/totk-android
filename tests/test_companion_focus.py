@@ -113,7 +113,11 @@ class Presentation {
     protected void onCreate(Bundle state) {}
     Object getContext() { return this; }
     void setContentView(Object view) {}
-    void show() { showing = true; }
+    static boolean failNextShow;
+    void show() {
+        if (failNextShow) { failNextShow = false; throw new WindowManager.InvalidDisplayException(); }
+        showing = true;
+    }
     boolean showing = true, handled = true;
     int dispatched;
     boolean isShowing() { return showing; }
@@ -626,6 +630,39 @@ TESTS = r'''
                 }
                 break;
             }
+            case "review-display-absence": {
+                p.ownerTopResumed(false);
+                p.displays.selected = null;
+                p.onDisplayChanged(4);
+                require(p.shown == null && p.main.delayed.isEmpty()
+                        && !p.autoReturnPending && !p.droppedReturn, "absence retained return intent");
+                p.onDisplayRemoved(4); // Dismissal has already reset displayId to -1.
+                SystemClock.now += 5000;
+                p.displays.selected = new Display(5); p.onDisplayAdded(5);
+                p.main.drain(); p.main.drainDelayed();
+                System.out.println("absence moves=" + p.task.moves + " display=" + p.displayId);
+                break;
+            }
+            case "replacement-different-display":
+            case "replacement-show-failure": {
+                for (boolean preserve : new boolean[]{false, true}) {
+                    p = new CompanionFocusProbe(); p.preserveCoverRequested = preserve;
+                    p.ownerTopResumed(false);
+                    if (args[0].equals("replacement-show-failure")) {
+                        Presentation.failNextShow = true; p.onDisplayChanged(4);
+                        require(p.shown == null && !p.autoReturnPending && !p.droppedReturn
+                                && p.main.delayed.isEmpty(), "failed show retained return intent");
+                        SystemClock.now += 5000;
+                        p.displays.selected = new Display(5); p.onDisplayAdded(5);
+                    } else {
+                        p.displays.selected = new Display(5); p.onDisplayChanged(4);
+                    }
+                    p.main.drain(); p.main.drainDelayed();
+                    require(p.task.moves == 0 && p.displayId == 5 && !p.autoReturnPending && !p.droppedReturn
+                            && p.main.delayed.isEmpty(), "different display inherited the canceled return");
+                }
+                break;
+            }
             default: throw new AssertionError("unknown scenario");
         }
         System.out.println("passed " + args[0]);
@@ -775,6 +812,15 @@ class CompanionFocusTests(unittest.TestCase):
 
     def test_pause_stop_and_top_gain_clear_dropped_intent(self):
         self.probe('dropped-intent-cleared')
+
+    def test_review_display_absence_removal_and_delayed_different_addition_match_main(self):
+        self.compare_main('review-display-absence', 'absence moves=0 display=5')
+
+    def test_replacement_on_a_different_display_cannot_restore_old_intent(self):
+        self.probe('replacement-different-display')
+
+    def test_failed_show_cannot_restore_old_intent_on_a_later_display(self):
+        self.probe('replacement-show-failure')
 
 
 class NativeInputFocusTests(unittest.TestCase):

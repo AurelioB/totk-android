@@ -54,8 +54,10 @@ public final class PresentationController implements DisplayManager.DisplayListe
     private long autoReturnedAt = -1000;
     private boolean autoReturnBlocked, touchInProgress;
     private boolean autoReturnPending, droppedReturn;
+    private int droppedReturnDisplayId = -1;
     private final Runnable autoReturnInput = () -> {
         autoReturnPending = false; droppedReturn = false;
+        droppedReturnDisplayId = -1;
         traceFocus("automatic_return", 0);
         if (!autoReturnBlocked && !touchInProgress && shown != null && shown.isShowing() && returnInputToOwner())
             autoReturnedAt = SystemClock.uptimeMillis();
@@ -156,6 +158,7 @@ public final class PresentationController implements DisplayManager.DisplayListe
     private void cancelAutoReturn() {
         main.removeCallbacks(autoReturnInput);
         autoReturnPending = false; droppedReturn = false;
+        droppedReturnDisplayId = -1;
     }
     private void logCover(String message) {
         // A preview must not initialize/load the native library merely to emit a diagnostic.
@@ -282,6 +285,7 @@ public final class PresentationController implements DisplayManager.DisplayListe
     private void requeueAutoReturn() {
         boolean dropped = droppedReturn;
         droppedReturn = false; // Consume once, even if the current guards refuse restoration.
+        droppedReturnDisplayId = -1;
         if (!dropped) return;
         if (closed || stopped || shown == null || !shown.isShowing()) return;
         if (resumed && !topResumed && !autoReturnBlocked && !touchInProgress) {
@@ -368,10 +372,13 @@ public final class PresentationController implements DisplayManager.DisplayListe
     /** Replacing a window on the same built-in panel must not finish the activity/task beneath it. */
     private void dismissPresentation() {
         Presentation previous = shown;
+        // A dropped callback belongs only to the window/display being replaced.
+        if (previous != null && autoReturnPending) {
+            droppedReturn = true;
+            droppedReturnDisplayId = displayId;
+        }
         shown = null; displayId = -1;
         touchInProgress = false;
-        // Preserve only an actual queued attempt canceled by this window's replacement, not historical top loss.
-        if (previous != null) droppedReturn |= autoReturnPending;
         autoReturnPending = false;
         main.removeCallbacks(autoReturnInput);
         if (previous != null) { previous.setOnDismissListener(null); previous.dismiss(); }
@@ -427,7 +434,8 @@ public final class PresentationController implements DisplayManager.DisplayListe
             traceFocus("presentation_replace_keep_cover", coverFocusToken);
             dismissPresentation();
         } else dismiss();
-        if (selected == null) { refreshCover(null); return; }
+        if (selected == null) { cancelAutoReturn(); refreshCover(null); return; }
+        if (droppedReturn && selected.getDisplayId() != droppedReturnDisplayId) cancelAutoReturn();
         refreshCover(selected);
         Presentation next = new Presentation(owner, selected) {
             private boolean touching;
@@ -474,6 +482,7 @@ public final class PresentationController implements DisplayManager.DisplayListe
         catch (WindowManager.InvalidDisplayException unavailable) {
             Log.w("TotkCompanion", "Presentation display disappeared", unavailable);
             dismiss();
+            cancelAutoReturn();
         }
     }
     @Override public void onDisplayAdded(int id) { traceFocus("display_added", id); refresh(); }

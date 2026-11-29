@@ -42,6 +42,7 @@ the game version it runs is shown separately. versionCode = major × 10000 + min
   Other-app focus guards, ordinary automatic-return decisions and companion touch stay unchanged.
   Restore only a still-queued 300 ms ordinary return actually canceled by our window replacement, once after
   re-show with a fresh full 300 ms delay; never retry consumed/refused intent on an unrelated display event.
+  Discard that saved intent if selection disappears, replacement show fails, or a different panel is selected.
   Cover-token consumption cancels ordinary recovery; an ordinary move consumes pending cover recovery,
   so delayed top-gain acknowledgments cannot duplicate a recovery through the other path.
   Exact `TOTK_COMPANION_WAKE_FOCUS=0` restores the old cover behavior but leaves ordinary re-queue enabled.

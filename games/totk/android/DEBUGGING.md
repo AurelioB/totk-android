@@ -71,6 +71,8 @@ new 300 ms delay (not the original remaining delay). Reusing a window does not r
 A completed/refused attempt is never retried merely because window focus later returns or a display changes.
 Pause, stop, close, top gain and actual display removal clear pending/dropped intent. Restored attempts use
 the same runnable and update the existing successful-return timing/breaker accounting.
+The saved callback is tied to the dismissed display ID: no eligible selection, a failed show, or re-show on
+a different display clears pending/dropped intent. A later display addition cannot revive the old attempt.
 Consuming a cover token cancels pending/dropped ordinary recovery before any move/coalescing decision;
 a successful ordinary move cancels pending cover recovery too. Delayed top-gain acknowledgment therefore
 cannot turn those two paths into two moves for the same recovery intent. Existing hasWindowFocus, task,
