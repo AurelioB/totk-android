@@ -666,8 +666,9 @@ int runtime_android_present_clock(uint64_t *frame_ns, uint64_t *refresh_ns) {
     return ready;
 }
 int runtime_android_present_slack_active(void) { return atomic_load_explicit(&present_slack_on,memory_order_relaxed); }
-int runtime_android_present_slack_snapshot(runtime_present_timelines *out) {
-    return present_slack_on && out && runtime_present_slack_read(&present_slack_snapshot,out);
+int runtime_android_present_slack_snapshot(runtime_present_timelines *out, unsigned *reason) {
+    *reason=RUNTIME_PRESENT_SLACK_NO_SNAPSHOT;
+    return present_slack_on && out && runtime_present_slack_read(&present_slack_snapshot,out,reason);
 }
 int runtime_android_present_timeline_active(void) {
     return atomic_load_explicit(&present_timeline_on, memory_order_relaxed);

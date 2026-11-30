@@ -117,7 +117,7 @@ int runtime_android_present_timeline_active(void);
 int runtime_android_present_timelines(runtime_present_timelines *out);
 /* Logging-only, independent admission; one bounded lock-free read, no retry. */
 int runtime_android_present_slack_active(void);
-int runtime_android_present_slack_snapshot(runtime_present_timelines *out);
+int runtime_android_present_slack_snapshot(runtime_present_timelines *out, unsigned *reason);
 /* Native getInstance() observes the default internal display (logical ID0).
  * Unknown/unadmitted bindings return -1, never permission to tag other displays. */
 int runtime_android_present_timeline_display_id(void);
@@ -157,7 +157,9 @@ static inline int runtime_android_present_clock(uint64_t *frame_ns, uint64_t *re
 static inline int runtime_android_present_timeline_active(void) { return 0; }
 static inline int runtime_android_present_timelines(runtime_present_timelines *out) { (void)out; return 0; }
 static inline int runtime_android_present_slack_active(void) { return 0; }
-static inline int runtime_android_present_slack_snapshot(runtime_present_timelines *out) { (void)out; return 0; }
+static inline int runtime_android_present_slack_snapshot(runtime_present_timelines *out, unsigned *reason) {
+    (void)out; *reason=RUNTIME_PRESENT_SLACK_NO_SNAPSHOT; return 0;
+}
 static inline int runtime_android_present_timeline_display_id(void) { return -1; }
 static inline int runtime_android_adaptive_slots_requested(void) { return 0; }
 static inline int runtime_android_adaptive_slots_active(void) { return 0; }

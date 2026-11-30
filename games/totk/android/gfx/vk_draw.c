@@ -8186,20 +8186,22 @@ static void pres_slack_fence(const vk_present_cadence *cadence, vk_present_caden
         atomic_fetch_add_explicit(&g_pres_slack_intervals[kind],1,memory_order_relaxed);
     }
 }
-static runtime_present_timeline_entry pres_slack_prepare(const pres_buf *b) {
+static runtime_present_slack_result pres_slack_prepare(const pres_buf *b) {
     atomic_store_explicit(&g_pres_slack_display_generation,b->timeline_display==0 ? b->generation:0,memory_order_relaxed);
     runtime_present_timelines snapshot;
-    if (!runtime_android_present_slack_snapshot(&snapshot)) return (runtime_present_timeline_entry){0};
+    unsigned reason;
+    if (!runtime_android_present_slack_snapshot(&snapshot,&reason))
+        return (runtime_present_slack_result){.reason=reason};
     return runtime_present_slack_match(&snapshot,b->desired_ns,b->refresh_ns,
         b->timeline_display,host_now_ns());
 }
-static void pres_slack_record(runtime_present_timeline_entry entry,uint64_t apply_ns) {
+static void pres_slack_record(runtime_present_slack_result result,uint64_t apply_ns) {
     runtime_present_slack_counts report;
-    if (!runtime_present_slack_record(&g_pres_slack_counts,entry,apply_ns,&report)) return;
+    if (!runtime_present_slack_record(&g_pres_slack_counts,result,apply_ns,&report)) return;
     uint64_t intervals[4];
     for (unsigned i=0;i<4;i++) intervals[i]=atomic_exchange_explicit(&g_pres_slack_intervals[i],0,memory_order_relaxed);
     uint64_t known=report.presents-report.buckets[RUNTIME_PRESENT_SLACK_UNKNOWN];
-    LOGV("[present-slack] last300 applies: deadline-ms [<0,0-4,4-8,8-12,12-16,16-24,24-33,>=33,unknown]=%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu infeasible=%llu deadline/expected-minus-apply-mean-ms=%.3f/%.3f; fence-refresh [1,2,3+,unknown]=%llu/%llu/%llu/%llu (adjacent transaction IDs; async fence window, not scanout; display0 only)",
+    LOGV("[present-slack] last300 applies: deadline-ms [<0,0-4,4-8,8-12,12-16,16-24,24-33,>=33,unknown]=%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu infeasible=%llu deadline/expected-minus-apply-mean-ms=%.3f/%.3f; fence-refresh [1,2,3+,unknown]=%llu/%llu/%llu/%llu (adjacent transaction IDs; async fence window, not scanout; display0 only); unknown-reasons [no-snapshot,stale,before-first,horizon,tolerance,empty,racing,period,display,invalid]=%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu stale-max-refreshes=%u horizon-excess-refresh [1,2,3+]=%llu/%llu/%llu",
         (unsigned long long)report.buckets[0],(unsigned long long)report.buckets[1],
         (unsigned long long)report.buckets[2],(unsigned long long)report.buckets[3],
         (unsigned long long)report.buckets[4],(unsigned long long)report.buckets[5],
@@ -8208,7 +8210,15 @@ static void pres_slack_record(runtime_present_timeline_entry entry,uint64_t appl
         known ? report.deadline_sum_ns/(double)known/1e6:0,
         known ? report.expected_sum_ns/(double)known/1e6:0,
         (unsigned long long)intervals[0],(unsigned long long)intervals[1],
-        (unsigned long long)intervals[2],(unsigned long long)intervals[3]);
+        (unsigned long long)intervals[2],(unsigned long long)intervals[3],
+        (unsigned long long)report.unknown_reasons[0],(unsigned long long)report.unknown_reasons[1],
+        (unsigned long long)report.unknown_reasons[2],(unsigned long long)report.unknown_reasons[3],
+        (unsigned long long)report.unknown_reasons[4],(unsigned long long)report.unknown_reasons[5],
+        (unsigned long long)report.unknown_reasons[6],(unsigned long long)report.unknown_reasons[7],
+        (unsigned long long)report.unknown_reasons[8],(unsigned long long)report.unknown_reasons[9],
+        (unsigned)RUNTIME_PRESENT_SLACK_MAX_AGE_REFRESHES,
+        (unsigned long long)report.horizon[0],(unsigned long long)report.horizon[1],
+        (unsigned long long)report.horizon[2]);
 }
 static void pres_display_result(const vk_present_fence_entry *entry, vk_present_fence_reason reason,
         uint64_t display, void *context) {
@@ -8395,7 +8405,7 @@ static fg_adaptive_present_result pres_transaction(ASurfaceTransaction *tx, pres
     uint64_t latch_apply_ns=current && current->adaptive_epoch && current->adaptive_slots &&
         (g_fg_job_trace || pres_latch_enabled() || pres_early_enabled()) ? host_now_ns() : 0;
     int slack_observe=g_pres_slack_on && current && !current->generated && !current->adaptive_epoch;
-    runtime_present_timeline_entry slack_entry={0};
+    runtime_present_slack_result slack_entry={0};
     if (slack_observe) slack_entry=pres_slack_prepare(current);
     uint64_t slack_apply_ns=slack_observe ? host_now_ns():0;
     ASurfaceTransaction_apply(tx);

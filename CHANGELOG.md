@@ -23,6 +23,7 @@ the game version it runs is shown separately. versionCode = major × 10000 + min
 ### Developer tools
 - Add default-off `TOTK_PRESENT_SLACK_STATS=1` ordinary-AHB deadline-slack histograms using display0 API timelines.
   Bounded lock-free snapshots and 300-apply summaries only; no pacing, transaction tagging or target changes.
+  Split unknown deadlines by snapshot/target failure reason, with 1/2/3+ refresh beyond-horizon counters.
 
 ## 1.1.0 (versionCode 10100), game 1.4.3
 

@@ -1,6 +1,7 @@
 """Compile production slack integration without Android/GPU/device dependencies."""
 import os
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import tempfile
@@ -31,7 +32,9 @@ class PresentSlack(unittest.TestCase):
                 '-std=gnu11', '-O2', '-Wall', '-Wextra', '-Werror',
                 '-I', str(RUNTIME), '-I', str(GFX), str(path / 'probe.c'),
                 '-o', str(path / 'probe')], check=True)
-            subprocess.run([str(path / 'probe')], check=True)
+            result = subprocess.run([str(path / 'probe')], check=True, capture_output=True, text=True)
+            print(result.stdout, end='')
+            return result.stdout
 
     def test_actual_handoff_off_no_calls_and_fence_adjacency(self):
         source = (GFX / 'vk_draw.c').read_text()
@@ -40,7 +43,7 @@ class PresentSlack(unittest.TestCase):
         handoff = source[start:end]
         helpers = '\n'.join(function(source, name) for name in (
             'pres_slack_prepare', 'pres_slack_record', 'pres_slack_fence'))
-        self.compile_run(r'''
+        output = self.compile_run(r'''
 #include "present_slack.h"
 #include "vk_present_cadence.h"
 #include <assert.h>
@@ -56,8 +59,9 @@ static _Atomic uint64_t g_pres_slack_display_generation;
 static unsigned clocks,reads,applies,reports;
 static runtime_present_timelines fixture;
 static uint64_t host_now_ns(void) { clocks++; return BASE; }
-static int runtime_android_present_slack_snapshot(runtime_present_timelines *out) {
-    reads++; *out=fixture; return fixture.count!=0;
+static int runtime_android_present_slack_snapshot(runtime_present_timelines *out,unsigned *reason) {
+    reads++; *out=fixture; *reason=fixture.count ? RUNTIME_PRESENT_SLACK_KNOWN:RUNTIME_PRESENT_SLACK_NO_SNAPSHOT;
+    return fixture.count!=0;
 }
 static void ASurfaceTransaction_apply(void *tx) { assert(tx==(void*)1); applies++; }
 ''' + helpers + '\nstatic void handoff(pres_buf *current) { void *tx=(void*)1;\n' + handoff + r'''
@@ -100,12 +104,31 @@ int main(void) {
     a=d; a.id=7; a.refresh_ns=P/2; a.display_ns+=P/2;
     pres_slack_fence(&c,a); vk_present_cadence_result(&c,a);
     assert(atomic_load(&g_pres_slack_intervals[3])==3); /* refresh boundary unknown */
-    for (unsigned i=0;i<300;i++) pres_slack_record((runtime_present_timeline_entry){0},BASE);
+    for (unsigned i=0;i<300;i++) pres_slack_record((runtime_present_slack_result){.reason=RUNTIME_PRESENT_SLACK_NO_SNAPSHOT},BASE);
     assert(reports==2);
     for (unsigned i=0;i<4;i++) assert(!atomic_load(&g_pres_slack_intervals[i]));
+    b.adaptive_epoch=0; b.desired_ns=BASE+2*P;
+    for (unsigned i=0;i<300;i++) handoff(&b);
+    assert(reports==3 && !memcmp(&g_pres_slack_counts,&zero,sizeof zero));
+    fixture.count=0;
+    for (unsigned i=0;i<300;i++) handoff(&b);
+    assert(reports==4 && !memcmp(&g_pres_slack_counts,&zero,sizeof zero));
     puts("production handoff OFF no-call, ON report/reset, adjacent-ID fence classes PASS");
 }
 ''')
+        rows = [line for line in output.splitlines() if line.startswith('[present-slack] last300')]
+        self.assertEqual(len(rows), 4)
+        for line in rows:
+            buckets = list(map(int, re.search(r'deadline-ms \[[^]]+\]=([\d/]+)', line)[1].split('/')))
+            reasons = list(map(int, re.search(r'unknown-reasons \[[^]]+\]=([\d/]+)', line)[1].split('/')))
+            horizon = list(map(int, re.search(r'horizon-excess-refresh \[[^]]+\]=([\d/]+)', line)[1].split('/')))
+            self.assertEqual(sum(buckets), 300)
+            self.assertEqual(sum(reasons), buckets[8])
+            self.assertEqual(sum(horizon), reasons[3])
+            self.assertIn('stale-max-refreshes=2', line)
+        self.assertIn('=300/0/0/0/0/0/0/0/0/0 stale-max-refreshes', rows[1])
+        self.assertIn('=0/0/0/300/0/0/0/0/0/0 stale-max-refreshes', rows[2])
+        self.assertIn('horizon-excess-refresh [1,2,3+]=300/0/0', rows[2])
 
     def test_actual_callback_admission_off_no_api_or_publication(self):
         source = (RUNTIME / 'frontend_android.c').read_text()

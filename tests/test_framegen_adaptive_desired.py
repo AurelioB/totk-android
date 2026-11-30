@@ -196,8 +196,8 @@ static int g_pres_slack_on; /* disabled for the framegen transaction cases */
 static runtime_present_slack_counts g_pres_slack_counts;
 static _Atomic uint64_t g_pres_slack_intervals[4], g_pres_slack_display_generation;
 static runtime_present_slack_snapshot fixture_slack_snapshot;
-int runtime_android_present_slack_snapshot(runtime_present_timelines *out) {
-    return runtime_present_slack_read(&fixture_slack_snapshot,out);
+int runtime_android_present_slack_snapshot(runtime_present_timelines *out,unsigned *reason) {
+    return runtime_present_slack_read(&fixture_slack_snapshot,out,reason);
 }
 static uint64_t fixture_now=UINT64_C(1000000000);
 static runtime_present_timelines fixture_clock;
