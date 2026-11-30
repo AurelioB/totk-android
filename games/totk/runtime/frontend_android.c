@@ -173,6 +173,53 @@ static void present_timeline_invalidate_locked(void) {
     if (runtime_android_adaptive_slots_active())
         adaptive_slots_epoch_ns = runtime_now_ns();
 }
+
+/* Lock-free producer clock publication. All writers are serialized by
+ * display_mu; ALL shared payload fields are atomic too (no C data races).
+ * Sequential consistency makes an unchanged even sequence a coherent view.
+ * A preempted writer never makes the producer spin or acquire display_mu. */
+_Static_assert(ATOMIC_LLONG_LOCK_FREE == 2 && ATOMIC_LONG_LOCK_FREE == 2 &&
+    ATOMIC_INT_LOCK_FREE == 2, "display-lock snapshots require lock-free atomics");
+static struct {
+    _Atomic uint64_t sequence, effective_ns, nominal_ns, frame_ns, refresh_frame_ns, epoch;
+    _Atomic unsigned flags;
+} display_lock_publication;
+static void display_lock_publish_locked(void) {
+    unsigned flags = (present_slots_on ? RUNTIME_DISPLAY_LOCK_FIXED : 0) |
+        (present_slots_auto ? RUNTIME_DISPLAY_LOCK_AUTO : 0) |
+        (display_refresh_observed ? RUNTIME_DISPLAY_LOCK_OBSERVED : 0) |
+        (display_callback_calibrated ? RUNTIME_DISPLAY_LOCK_CALLBACK : 0) |
+        (display_fence_calibrated ? RUNTIME_DISPLAY_LOCK_FENCE : 0);
+    uint64_t sequence = atomic_load_explicit(&display_lock_publication.sequence, memory_order_relaxed);
+    atomic_store(&display_lock_publication.sequence, sequence + 1);
+    atomic_store(&display_lock_publication.effective_ns, (uint64_t)display_period_ns);
+    atomic_store(&display_lock_publication.nominal_ns, display_nominal_period_ns);
+    atomic_store(&display_lock_publication.frame_ns, display_clock.frame_ns);
+    atomic_store(&display_lock_publication.refresh_frame_ns, display_refresh_frame_ns);
+    atomic_store(&display_lock_publication.epoch, present_timeline_generation);
+    atomic_store(&display_lock_publication.flags, flags);
+    atomic_store(&display_lock_publication.sequence, sequence + 2);
+}
+int runtime_android_display_lock_clock(runtime_display_lock_observation *out, uint64_t now_ns) {
+    if (!out) return 0;
+    uint64_t sequence = atomic_load(&display_lock_publication.sequence);
+    if (!sequence || (sequence & 1)) return 0;
+    runtime_display_lock_observation snapshot = {
+        .effective_ns = atomic_load(&display_lock_publication.effective_ns),
+        .nominal_ns = atomic_load(&display_lock_publication.nominal_ns),
+        .frame_ns = atomic_load(&display_lock_publication.frame_ns),
+        .refresh_frame_ns = atomic_load(&display_lock_publication.refresh_frame_ns),
+        .epoch = atomic_load(&display_lock_publication.epoch),
+        .flags = atomic_load(&display_lock_publication.flags)};
+    if (atomic_load(&display_lock_publication.sequence) != sequence) return 0;
+    if (!snapshot.frame_ns || !(snapshot.flags & (RUNTIME_DISPLAY_LOCK_FIXED | RUNTIME_DISPLAY_LOCK_AUTO))) return 0;
+    if ((snapshot.flags & RUNTIME_DISPLAY_LOCK_AUTO) &&
+        (!(snapshot.flags & RUNTIME_DISPLAY_LOCK_OBSERVED) ||
+         !runtime_present_auto_clock_fresh(snapshot.frame_ns, snapshot.effective_ns,
+             snapshot.refresh_frame_ns, now_ns))) return 0;
+    *out = snapshot;
+    return 1;
+}
 /* -1 leaves that lifecycle facet unchanged. Record events even before startup
  * admission, since NativeActivity may publish its first window first. The stall
  * watchdog (threads.c) also pauses without a window or in the background. */
@@ -181,6 +228,7 @@ static void present_timeline_lifecycle(int window, int paused) {
     if (window >= 0) present_timeline_window = window;
     if (paused >= 0) present_timeline_paused = paused;
     present_timeline_invalidate_locked();
+    display_lock_publish_locked();
     int watch_paused = !present_timeline_window || present_timeline_paused;
     pthread_mutex_unlock(&display_mu);
     runtime_progress_pause(watch_paused);
@@ -228,6 +276,7 @@ void runtime_android_display_presented(uint64_t display_ns) {
         }
     }
     display_clock_report report = display_clock_report_locked(display_ns, force);
+    display_lock_publish_locked();
     pthread_mutex_unlock(&display_mu);
     display_clock_report_print(&report);
 }
@@ -1054,6 +1103,7 @@ static void display_refresh(int64_t period_ns, void *arg) {
         display_callback_measured_ns = display_fence_measured_ns = display_clock_report_ns = 0;
         present_timeline_invalidate_locked();
     }
+    display_lock_publish_locked();
     pthread_mutex_unlock(&display_mu);
     fprintf(stderr, "[totk-pace] display refresh declared %.3f Hz (%lld ns); timestamp calibration applies to all physical-clock modes\n", 1e9 / period_ns, (long long)period_ns);
 }
@@ -1075,6 +1125,7 @@ static void display_frame_observe(int64_t frame_ns, const AChoreographerFrameCal
         report = display_clock_report_locked((uint64_t)frame_ns, force);
     }
     if (timeline_data) present_timeline_publish_locked(timeline_data, frame_ns, fresh);
+    if (fresh) display_lock_publish_locked();
     if (fresh) pthread_cond_broadcast(&display_cv);
     if (fresh && predict_requested) pthread_cond_broadcast(&predict_cv);
     pthread_mutex_unlock(&display_mu);

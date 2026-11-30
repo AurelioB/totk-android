@@ -3564,14 +3564,13 @@ static uint64_t uncapped_producer_period(uint64_t requested, uint64_t now) {
     static uint64_t logged_period;
     static uint64_t rejected_target, rejected_refresh;
     if (!g_uncapped_display_lock) return requested;
-    uint64_t period = requested, callback = 0, refresh = 0;
-    runtime_display_period_observation observation = {0};
+    uint64_t period = requested, refresh = 0;
+    runtime_display_lock_observation observation = {0};
     int active = uncapped_now() && !dm_detclock_enabled() && mfx_enabled() == MFX_OFF &&
         g_hz > 0 && requested == 1000000000ull / (unsigned)g_hz &&
-        g_uncapped_display_slots && runtime_android_present_clock(&callback, &refresh) &&
-        runtime_android_display_period_observe(&observation) &&
-        (observation.callback_calibrated || observation.fence_calibrated) &&
-        refresh == observation.effective_ns;
+        g_uncapped_display_slots && runtime_android_display_lock_clock(&observation, now) &&
+        (observation.flags & (RUNTIME_DISPLAY_LOCK_CALLBACK | RUNTIME_DISPLAY_LOCK_FENCE));
+    refresh = observation.effective_ns;
     if (active && g_uncapped_display_slots == VK_PRESENT_SLOTS_CONFIG_AUTO40)
         active = g_hz == 40 && refresh >= 8000000 && refresh <= 8650000;
     /* Read-only safety query: do not change the cutscene tick diagnostics. */
@@ -3589,8 +3588,8 @@ static uint64_t uncapped_producer_period(uint64_t requested, uint64_t now) {
         LOG("[totk-display-lock] period=%llu ns requested=%llu ns refresh=%llu ns n=%u source=%s; %s",
             (unsigned long long)period, (unsigned long long)requested,
             (unsigned long long)refresh, clock.ticks,
-            observation.fence_calibrated ? "present-fence" :
-            observation.callback_calibrated ? "Choreographer" : "nominal-warmup",
+            observation.flags & RUNTIME_DISPLAY_LOCK_FENCE ? "present-fence" :
+            observation.flags & RUNTIME_DISPLAY_LOCK_CALLBACK ? "Choreographer" : "nominal-warmup",
             clock.period_ns ? "locked" : clock.non_integral ? "not locked (non-integer refresh ratio)" :
             "fixed fallback (warmup/inactive/cutscene)");
         logged_period = period;

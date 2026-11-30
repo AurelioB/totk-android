@@ -41,11 +41,16 @@ static void periods(void) {
         uint64_t larger = rate ? 8336000 : 16742000;
         assert(uncapped_display_lock_period(&p, target, larger, nominal, 1, 7) == before);
         period = uncapped_display_lock_period(&p, target, larger, nominal, 1, 1000000006);
-        assert(period <= before + UNCAPPED_DISPLAY_LOCK_SLEW_NS);
-        assert(period < p.ticks * larger);
+        uint64_t desired = p.ticks * larger; margin = desired * 3000 / 1000000;
+        desired -= margin < 100000 ? 100000 : margin;
+        uint64_t ceiling = before + UNCAPPED_DISPLAY_LOCK_SLEW_NS;
+        assert(period == (desired < ceiling ? desired : ceiling));
         uint64_t smaller = rate ? 8330000 : 16600000;
         period = uncapped_display_lock_period(&p, target, smaller, nominal, 1, 1000000007);
-        assert(period < p.ticks * smaller); /* Downward safety ceiling beats slew. */
+        desired = p.ticks * smaller; margin = desired * 3000 / 1000000;
+        desired -= margin < 100000 ? 100000 : margin;
+        assert(period == desired); /* Immediate margin-adjusted safety ceiling. */
+        if (rate) assert(period == 24890000);
         const uint64_t invalid[] = {0, 1, 1000000, 1000000000, UINT64_MAX};
         for (unsigned j = 0; j < sizeof invalid / sizeof *invalid; j++)
             assert(uncapped_display_lock_period(&p, target, invalid[j], invalid[j], 1, 9) == target);

@@ -4342,6 +4342,8 @@ This admits fractional-rate30fps/60Hz and40fps/120Hz, but never changes40fps on6
 For admitted clocks use `n*refresh-max(0.3%,0.1ms)`; the margin gains one60Hz refresh in about167 frames at30fps.
 Warm-up, invalid clocks,
 slots0/Unlimited, deterministic/interpolated/capped modes and active cutscene floors retain their existing period.
+The producer reads one coherent atomic period/trust/epoch snapshot, without taking the display mutex or waiting.
+An in-progress publication falls back for that query; auto40 retains its two-refresh callback-freshness check.
 Period changes are logged; same-mode increases slew by at most0.1ms/second, decreases clamp immediately below the new
 slot ceiling, and refresh epochs restart calibration. Realtime game steps are untouched. Compare slot-late counts and
 fence cadence in matched restart quartets; this opt-in has no device qualification or automatic menu rollout.
