@@ -4333,6 +4333,15 @@ selectable-latency lines are not also emitted. The stored latency choice returns
 Frame generation retains its separate locked real30 block unchanged; 40/60/Unlimited transitions remove and
 restore this block rather than accumulating settings. Explicit developer `totk.env` overrides still win.
 
+`TOTK_UNCAPPED_DISPLAY_LOCK=1` (default `0`, logged once as `[totk-display-lock]`) adjusts only the Android own-clock
+producer with fixed slots (`1`), or auto40 while observed120Hz slots are active; queued slot durations stay unchanged.
+After trusted Choreographer/present-fence calibration, use `n=max(1,round(target/refresh))` and `n*refresh-max(0.3%,0.1ms)`;
+the margin gains one60Hz refresh in about167 frames at30fps, not a jitter-sized head start. Warm-up, invalid clocks,
+slots0/Unlimited, deterministic/interpolated/capped modes and active cutscene floors retain their existing period.
+Period changes are logged; same-mode increases slew by at most0.1ms/second, decreases clamp immediately below the new
+slot ceiling, and refresh epochs restart calibration. Realtime game steps are untouched. Compare slot-late counts and
+fence cadence in matched restart quartets; this opt-in has no device qualification or automatic menu rollout.
+
 **Evidence:** the Duo's Light30 Hateno restart quartet on published 1.1.0 reduced >50 ms frames per 300-frame
 window from **3.05 to 0.12**, p95 from **49.9 to 39.3 ms**, and p99 from **55.5 to 46.6 ms**, with fps unchanged
 at about 30. The ~33 ms framework-fence cadence share rose **97.7% to 99.3%**; ~16.7 ms share was **0.29%**.

@@ -274,6 +274,11 @@ static uint64_t cutscene_counter(void){
     return (uint64_t)t.tv_sec*1000000000ull+(uint64_t)t.tv_nsec;
 #endif
 }
+int runtime_cutscene_present_floor_active(void){
+    if(!cutscene_stamp)return 0;
+    uint64_t stamp=atomic_load_explicit(cutscene_stamp,memory_order_acquire);
+    return stamp&&cutscene_counter()-stamp<cutscene_window;
+}
 unsigned runtime_cutscene_present_ticks(unsigned ticks,uint64_t refresh_ns){
     if(!cutscene_stamp)return ticks;
     uint64_t stamp=atomic_load_explicit(cutscene_stamp,memory_order_acquire);

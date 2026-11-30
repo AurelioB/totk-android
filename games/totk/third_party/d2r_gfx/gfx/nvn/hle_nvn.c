@@ -39,6 +39,11 @@
 #include "../../../../runtime/android_perf.h"
 #include "../../../../runtime/android_pause.h"
 #include "../../../../runtime/live_ctl.h"   /* TOTK_NVN_CALL_NOCOPY */
+#if defined(__ANDROID__) && defined(TOTK_ANDROID_APP)
+#include "../../../../android/gfx/uncapped_display_lock.h"
+#include "../../../../android/gfx/vk_present_slots.h"
+static int g_uncapped_display_lock, g_uncapped_display_slots;
+#endif
 #include <mach/mach_time.h>
 #include <setjmp.h>
 #include <signal.h>
@@ -88,6 +93,16 @@ static unsigned g_nsem;                          // 语义实现个数（nvn_ini
 static void nvn_init_slots(void) {
     static int done; if (done) return; done = 1;
     g_log = getenv("DM_NVN_LOG") != NULL;
+#if defined(__ANDROID__) && defined(TOTK_ANDROID_APP)
+    g_uncapped_display_lock = uncapped_display_lock_config(getenv("TOTK_UNCAPPED_DISPLAY_LOCK"));
+    g_uncapped_display_slots = vk_present_slots_config(getenv("TOTK_PRESENT_SLOTS"));
+    if (g_uncapped_display_slots == VK_PRESENT_SLOTS_CONFIG_AUTO40) {
+        const char *u = getenv("TOTK_UNCAPPED"), *hz = getenv("TOTK_UNCAPPED_HZ");
+        if (!u || strcmp(u, "1") || !hz || strcmp(hz, "40"))
+            g_uncapped_display_slots = VK_PRESENT_SLOTS_CONFIG_OFF;
+    }
+    LOG("[totk-display-lock] TOTK_UNCAPPED_DISPLAY_LOCK=%d (default 0); producer only, trusted clock + active slots; margin=max(3000ppm,100000ns)", g_uncapped_display_lock);
+#endif
     unsigned long sz;
     const nvn_impl *im = (const nvn_impl *)getsectiondata(&_mh_execute_header, "__DATA", "swnvn", &sz);
     unsigned nim = im ? (unsigned)(sz / sizeof *im) : 0, hit = 0;
@@ -3532,6 +3547,42 @@ void dm_nvn_probe_present_interval(void) {
     atomic_store(&g_uncapped_interval, saved_flag);
     LOG("[present-interval] %d pacing cases passed", checked);
 }
+#if defined(__ANDROID__) && defined(TOTK_ANDROID_APP)
+extern int runtime_cutscene_present_floor_active(void) __attribute__((weak_import));
+/* Keep present_period/ticks authoritative for queued slots, cutscenes and
+ * diagnostics. Only the legacy producer availability clock runs slightly
+ * ahead; auto40 still receives exactly25ms and reserves three120Hz refreshes. */
+static uint64_t uncapped_producer_period(uint64_t requested, uint64_t now) {
+    static uncapped_display_lock clock;
+    static uint64_t logged_period;
+    if (!g_uncapped_display_lock) return requested;
+    uint64_t period = requested, callback = 0, refresh = 0;
+    runtime_display_period_observation observation = {0};
+    int active = uncapped_now() && !dm_detclock_enabled() && mfx_enabled() == MFX_OFF &&
+        g_hz > 0 && requested == 1000000000ull / (unsigned)g_hz &&
+        g_uncapped_display_slots && runtime_android_present_clock(&callback, &refresh) &&
+        runtime_android_display_period_observe(&observation) &&
+        (observation.callback_calibrated || observation.fence_calibrated) &&
+        refresh == observation.effective_ns;
+    if (active && g_uncapped_display_slots == VK_PRESENT_SLOTS_CONFIG_AUTO40)
+        active = g_hz == 40 && refresh >= 8000000 && refresh <= 8650000;
+    /* Read-only safety query: do not change the cutscene tick diagnostics. */
+    if (active && runtime_cutscene_present_floor_active && runtime_cutscene_present_floor_active())
+        active = 0;
+    period = uncapped_display_lock_period(&clock, requested, refresh,
+        observation.nominal_ns, active, now);
+    if (period != logged_period) {
+        LOG("[totk-display-lock] period=%llu ns requested=%llu ns refresh=%llu ns n=%u source=%s; %s",
+            (unsigned long long)period, (unsigned long long)requested,
+            (unsigned long long)refresh, clock.ticks,
+            observation.fence_calibrated ? "present-fence" :
+            observation.callback_calibrated ? "Choreographer" : "nominal-warmup",
+            clock.period_ns ? "locked" : "fixed fallback (warmup/inactive/cutscene)");
+        logged_period = period;
+    }
+    return period;
+}
+#endif
 int (*g_nvn_loadscreen_up)(void);   // 宿主登记：读取画面此刻是否开着（diag.c 订阅界面消息时填；图形单测里为空 = 不设闸） | host registration: whether the loading screen is up right now (filled in when diag.c subscribes to UI messages; null in graphics unit tests = no gate)
 // The present itself: screenshot hook, then the present queue (returns at once). frame != 0 (translation thread): also the
 // replay frame number, which the synchronous path sets at the end of nvnQueuePresentTexture.
@@ -3765,6 +3816,9 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
     uint64_t period = present_period(o), slot = dm_detclock_enabled() ? guest_ns() : now_ns();
     int fixed_clock = acquire_clock_on() || acquire_slack_mode() == ACQUIRE_SLACK_PREDICT;
     if (!fixed_clock) {
+#if defined(__ANDROID__) && defined(TOTK_ANDROID_APP)
+        period = uncapped_producer_period(period, slot);
+#endif
         nvn_pacer pc = {o->pace};
         slot += nvn_pace(&pc, slot, period);
         o->pace = pc.target;
