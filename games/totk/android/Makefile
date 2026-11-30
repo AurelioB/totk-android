@@ -413,6 +413,10 @@ displayclocktest: $(OUT)/displayclocktest
 $(OUT)/displayclocktest: $(TOTK)/android/gfx/test_display_clock.c $(TOTK)/android/gfx/display_clock.h $(TOTK)/android/gfx/vk_present_slots.h $(TOTK)/android/gfx/acquire_clock.h $(TOTK)/android/gfx/predict_pace.h $(TOTK)/runtime/present_clock.h
 	@mkdir -p $(dir $@)
 	$(CC) $(HOSTTEST_FLAGS) -o $@ $<
+uncappeddisplaylocktest: $(OUT)/uncappeddisplaylocktest
+$(OUT)/uncappeddisplaylocktest: $(TOTK)/android/gfx/test_uncapped_display_lock.c $(TOTK)/android/gfx/uncapped_display_lock.h $(TOTK)/android/gfx/vk_present_slots.h
+	@mkdir -p $(dir $@)
+	$(CC) $(HOSTTEST_FLAGS) -O2 -Werror -o $@ $<
 acquireslacktest: $(OUT)/acquireslacktest
 $(OUT)/acquireslacktest: $(TOTK)/android/gfx/test_acquire_slack.c $(TOTK)/third_party/d2r_gfx/gfx/nvn/nvn_pace.h
 	@mkdir -p $(dir $@)
