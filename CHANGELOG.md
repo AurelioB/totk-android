@@ -6,11 +6,13 @@ the game version it runs is shown separately. versionCode = major × 10000 + min
 ## Unreleased
 
 ### Graphics
-- Use a one-tick 33.3 ms producer with fixed presentation slots for menu 30 fps only on the Duo's Snapdragon 7 Gen 4
-  class, with frame generation off. Lock latency as “Fixed for 30 fps”; retain all other chips and frame generation unchanged.
-  Duo Light30 reduced >50 ms frames/window from 3.05 to 0.12, with about 30 fps and a normal game clock.
-  Exclude Thor: ~16.7 ms holds reached 6.0% (2% limit), while ~33 ms holds fell 98.9% → 87.7%, despite improved p99.
-  Odin is untested; see the [frame-rate evidence and limits](games/totk/android/APP.md#frame-rate).
+- Use an own-clock 30 fps producer with fixed presentation slots on the Duo's Snapdragon 7 Gen 4 class and the
+  Thor's Snapdragon 8 Gen 2 class, with frame generation off and latency “Fixed for 30 fps”. The Thor also enables the
+  self-adjusting display lock (`TOTK_UNCAPPED_DISPLAY_LOCK`), which locks the producer to two measured refreshes; without
+  it the Thor's 60.07 Hz panel drifted against a fixed 30.000 Hz clock (6.0% ~16.7 ms holds). Duo Light30: >50 ms
+  frames/window 3.05 → 0.12 at about 30 fps. Thor with the lock: all primary metrics unchanged against its native 30
+  preset, ~16.7 ms holds 0.19% / 0.06%, normal game clock. Elite, unknown chips and every other mode are unchanged.
+  `TOTK_UNCAPPED_DISPLAY_LOCK=0` in totk.env still wins. See the [frame-rate evidence and limits](games/totk/android/APP.md#frame-rate).
 - At 40 fps with “Keep the GPU busy”, ask Android for clocks matching the 25 ms frame (22.5 ms target) instead of a
   60 fps frame (15 ms). Odin: 0.45 W less USB power, CPU/GPU peaks 1.6/1.75 °C lower, p95 31.0 → 28.6 ms, 40 fps
   unchanged; Thor unchanged. `TOTK_ADPF_PRODUCER_PERIOD=0` restores the old target.

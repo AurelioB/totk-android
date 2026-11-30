@@ -53,10 +53,10 @@ both processes without a SharedPreferences cache. They contain no URL; changing 
 | Menu option | Value | `settings.env` lines |
 |---|---|---|
 | Game data location | SD card or chosen folder | `TOTK_DATA_DIR=<path>` (first line; absent for internal storage) |
-| Frame rate | 30 fps / 40 fps / 60 fps / Unlimited | 30 on the Duo's Snapdragon 7 Gen 4 class only (frame generation off): `TOTK_FPS60=1`, `TOTK_REALTIME=1`, `TOTK_UNCAPPED=1`, `TOTK_UNCAPPED_HZ=30`, `TOTK_UNCAPPED_INTERVAL=1`, `TOTK_ACQUIRE_CLOCK=0`, `TOTK_PACE=0`, `TOTK_FPS_AUTO=0`, `TOTK_PRESENT_SLOTS=1`, `TOTK_ACQUIRE_SLACK=0`. All other chips, including Thor, Elite and unknown SoCs, retain main's `TOTK_FPS60=0` and selectable latency at 30. 60 remains `TOTK_FPS60=1` plus `TOTK_GPU_TIME=hardware` (Elite hysteresis/lag unchanged). 40: `TOTK_FPS60=1`, `TOTK_UNCAPPED=1`, `TOTK_UNCAPPED_HZ=40`, `TOTK_UNCAPPED_INTERVAL=1`, `TOTK_REALTIME=1`, `TOTK_FRAME_LAG=0`, `TOTK_FPS_AUTO=0`, `TOTK_PACE=0`, `TOTK_PRESENT_SLOTS=auto`, `TOTK_ACQUIRE_SLACK=0`, `TOTK_ACQUIRE_CLOCK=0`, `TOTK_FRAME_RATE_HINT=1`, `TOTK_FRAME_RATE_HINT_HZ=120`. Unlimited uses the existing 120 Hz producer ceiling with slots off and the maximum-refresh hint ([pacing and qualification](../games/totk/android/APP.md#frame-rate)). |
+| Frame rate | 30 fps / 40 fps / 60 fps / Unlimited | 30 on Duo's Snapdragon 7 Gen 4 and Thor's Snapdragon 8 Gen 2 classes (frame generation off): `TOTK_FPS60=1`, `TOTK_REALTIME=1`, `TOTK_UNCAPPED=1`, `TOTK_UNCAPPED_HZ=30`, `TOTK_UNCAPPED_INTERVAL=1`, `TOTK_ACQUIRE_CLOCK=0`, `TOTK_PACE=0`, `TOTK_FPS_AUTO=0`, `TOTK_PRESENT_SLOTS=1`, `TOTK_ACQUIRE_SLACK=0`. Thor alone adds `TOTK_UNCAPPED_DISPLAY_LOCK=1`; Duo's block is unchanged. Elite and unknown SoCs retain main's `TOTK_FPS60=0` and selectable latency at 30. 60 remains `TOTK_FPS60=1` plus `TOTK_GPU_TIME=hardware` (Elite hysteresis/lag unchanged). 40: `TOTK_FPS60=1`, `TOTK_UNCAPPED=1`, `TOTK_UNCAPPED_HZ=40`, `TOTK_UNCAPPED_INTERVAL=1`, `TOTK_REALTIME=1`, `TOTK_FRAME_LAG=0`, `TOTK_FPS_AUTO=0`, `TOTK_PACE=0`, `TOTK_PRESENT_SLOTS=auto`, `TOTK_ACQUIRE_SLACK=0`, `TOTK_ACQUIRE_CLOCK=0`, `TOTK_FRAME_RATE_HINT=1`, `TOTK_FRAME_RATE_HINT_HZ=120`. Unlimited uses the existing 120 Hz producer ceiling with slots off and the maximum-refresh hint ([pacing and qualification](../games/totk/android/APP.md#frame-rate)). |
 | Frame generation | Interpolation | the locked timing block instead of the frame-rate and latency lines: `TOTK_FPS60=0`, `TOTK_FRAMEGEN=locked`, `TOTK_REALTIME=1`, `TOTK_FRAME_LAG=0`, `TOTK_FPS_AUTO=0`, `DM_PRESENT_HZ=60`, `DM_PRESENT_INTERVAL=game`, `TOTK_PRESENT_SLOTS=1`, `TOTK_VK_PRESENT=ahb`, `TOTK_ACQUIRE_SLACK=0`, `TOTK_ACQUIRE_CLOCK=0`, `TOTK_PACE=0`, `TOTK_ASYNC_REPLAY=0` |
 | Render resolution | 1280 × 720, 1152 × 648, 960 × 540 | `TOTK_RENDER_RES=1280x720` (etc.; absent for *Game default*) |
-| Latency | Responsive / Balanced / Smoothest | `TOTK_ACQUIRE_SLACK=0` / `1` / `2` when selectable; fixed to `0` for Snapdragon 7 Gen 4-class 30, 40, Unlimited, and the separate frame-generation block. Stored latency is retained for selectable modes. |
+| Latency | Responsive / Balanced / Smoothest | `TOTK_ACQUIRE_SLACK=0` / `1` / `2` when selectable; fixed to `0` for Snapdragon 7 Gen 4/8 Gen 2-class 30 (“Fixed for 30 fps”), 40, Unlimited, and the separate frame-generation block. Stored latency is retained for selectable modes. |
 | Upscaler | Off / FSR 1 / Snapdragon GSR | `TOTK_POST_SCALE=off` / `fsr` / `sgsr` |
 | Sharpness (FSR 1) | 0–100 | `TOTK_POST_SHARPNESS=<value / 100>` (20 → `0.2`) |
 | Sharpness (Snapdragon GSR) | 0–100 | `TOTK_POST_SGSR_SHARPNESS=<value × 4 / 100>` (50 → `2.0`) |
@@ -73,10 +73,14 @@ both processes without a SharedPreferences cache. They contain no URL; changing 
 | Motion controls | On / Off | `TOTK_GYRO=1` / `0` |
 | Game language | Device language / a language | `TOTK_LOCALE=<device's first language tag>` / `TOTK_LANG=<code>` (`en-US`, `ja`, `de`, `fr`, `es`, `it`, `nl`, `ru`, `ko`, `zh-Hans`, `zh-Hant`, `pt-BR`) |
 
-The native30 own-clock policy is Duo-class only because the Thor check failed the no-regression cadence rule:
-~16.7 ms holds rose to 6.0% (2% limit) and ~33 ms holds fell from 98.9% to 87.7%, despite unchanged fps/p95/>50 ms
-and improved p99. Thor, Elite and unknown chips therefore retain the prior 30 fps policy. See
-`.scratch/perf/one-tick30/thor/report.md` and the [Duo evidence and mechanism](../games/totk/android/APP.md#frame-rate).
+Thor's fixed own-clock30 without a display lock failed cadence (~16.7 ms holds 6.0%; limit 2%):
+`.scratch/perf/one-tick30/thor/report.md`. Its later display-locked R2 quartet passed against native30,
+with all primary metrics SAME and B short holds 0.1889% / 0.0611%; normal HUD clock, retaining the known
+first-open inventory-preview exception (`.scratch/perf/display-locked-clock/thor/report.md`).
+Duo's separate display-lock p99 gate did not pass, so it keeps its original block without the lock line.
+Elite/unknown bytes and every other rate/frame-generation mode remain unchanged. Runtime display locking
+defaults off; `TOTK_UNCAPPED_DISPLAY_LOCK=0` in `totk.env` still overrides Thor's generated line.
+See [mechanism, evidence and limits](../games/totk/android/APP.md#frame-rate); this is not universal qualification.
 
 
 The exact `settings.env` of each benchmarked device profile is recorded in
