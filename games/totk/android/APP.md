@@ -4333,7 +4333,8 @@ selectable-latency lines are not also emitted. The stored latency choice returns
 Frame generation retains its separate locked real30 block unchanged; 40/60/Unlimited transitions remove and
 restore this block rather than accumulating settings. Explicit developer `totk.env` overrides still win.
 
-`TOTK_UNCAPPED_DISPLAY_LOCK=1` (default `0`, logged once as `[totk-display-lock]`) adjusts only the Android own-clock
+`TOTK_UNCAPPED_DISPLAY_LOCK=1` (default `0`) is read once at first live present, after Android loads launch settings,
+and logged as `[totk-display-lock]` (never from the pre-settings NVN constructor). It adjusts only the Android own-clock
 producer with fixed slots (`1`), or auto40 while observed120Hz slots are active; queued slot durations stay unchanged.
 After trusted Choreographer/present-fence calibration, use `n=max(1,round(target/refresh))` and `n*refresh-max(0.3%,0.1ms)`;
 the margin gains one60Hz refresh in about167 frames at30fps, not a jitter-sized head start. Warm-up, invalid clocks,

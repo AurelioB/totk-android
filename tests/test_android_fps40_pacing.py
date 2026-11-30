@@ -188,12 +188,14 @@ int main(int argc, char **argv) {
 #include "games/totk/android/gfx/vk_present_slots.h"
 #include "games/totk/android/gfx/acquire_slack.h"
 #include "games/totk/android/gfx/predict_pace.h"
+#include "games/totk/android/gfx/uncapped_display_lock.h"
 #define LOG(...) fprintf(stderr, __VA_ARGS__)
 enum { MFX_OFF, MFX_HALF, MFX_30, MFX_MAX };
 #define UNCAPPED_HZ 120
 typedef struct { int interval; } win_t;
 static int g_uncapped, g_paced_hz, g_hz = -1, g_display_mode;
 static int g_use_guest_ticks;
+static int g_uncapped_display_lock, g_uncapped_display_slots;
 static unsigned g_fps_auto_ticks;
 static uint64_t actual_refresh;
 static int mfx_enabled(void) { return MFX_OFF; }

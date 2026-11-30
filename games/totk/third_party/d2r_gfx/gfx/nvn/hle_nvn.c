@@ -93,16 +93,6 @@ static unsigned g_nsem;                          // 语义实现个数（nvn_ini
 static void nvn_init_slots(void) {
     static int done; if (done) return; done = 1;
     g_log = getenv("DM_NVN_LOG") != NULL;
-#if defined(__ANDROID__) && defined(TOTK_ANDROID_APP)
-    g_uncapped_display_lock = uncapped_display_lock_config(getenv("TOTK_UNCAPPED_DISPLAY_LOCK"));
-    g_uncapped_display_slots = vk_present_slots_config(getenv("TOTK_PRESENT_SLOTS"));
-    if (g_uncapped_display_slots == VK_PRESENT_SLOTS_CONFIG_AUTO40) {
-        const char *u = getenv("TOTK_UNCAPPED"), *hz = getenv("TOTK_UNCAPPED_HZ");
-        if (!u || strcmp(u, "1") || !hz || strcmp(hz, "40"))
-            g_uncapped_display_slots = VK_PRESENT_SLOTS_CONFIG_OFF;
-    }
-    LOG("[totk-display-lock] TOTK_UNCAPPED_DISPLAY_LOCK=%d (default 0); producer only, trusted clock + active slots; margin=max(3000ppm,100000ns)", g_uncapped_display_lock);
-#endif
     unsigned long sz;
     const nvn_impl *im = (const nvn_impl *)getsectiondata(&_mh_execute_header, "__DATA", "swnvn", &sz);
     unsigned nim = im ? (unsigned)(sz / sizeof *im) : 0, hit = 0;
@@ -3363,6 +3353,23 @@ static int uncapped_cap(int scr) {
 }
 void nvn_present_config(int hz, int display_mode) { g_hz = g_paced_hz = hz; g_display_mode = display_mode; }
 static void present_cfg(const win_t *o) {
+#if defined(__ANDROID__) && defined(TOTK_ANDROID_APP)
+    /* NVN registration is an ELF constructor, before Android loads settings
+     * and redirects stderr. Cache launch policy only on the live present path,
+     * even when a probe has already supplied g_hz through nvn_present_config. */
+    static int display_lock_started;
+    if (!display_lock_started) {
+        display_lock_started = 1;
+        g_uncapped_display_lock = uncapped_display_lock_config(getenv("TOTK_UNCAPPED_DISPLAY_LOCK"));
+        g_uncapped_display_slots = vk_present_slots_config(getenv("TOTK_PRESENT_SLOTS"));
+        if (g_uncapped_display_slots == VK_PRESENT_SLOTS_CONFIG_AUTO40) {
+            const char *u = getenv("TOTK_UNCAPPED"), *hz = getenv("TOTK_UNCAPPED_HZ");
+            if (!u || strcmp(u, "1") || !hz || strcmp(hz, "40"))
+                g_uncapped_display_slots = VK_PRESENT_SLOTS_CONFIG_OFF;
+        }
+        LOG("[totk-display-lock] TOTK_UNCAPPED_DISPLAY_LOCK=%d (default 0); producer only, trusted clock + active slots; margin=max(3000ppm,100000ns)", g_uncapped_display_lock);
+    }
+#endif
     if (g_hz >= 0) return;
     // 有窗口仍缺省 display 间隔模式；无窗口缺省 game 模式。环境变量可覆盖固定 60 Hz。
     // With a window the default is still display interval mode; without a window the default is game mode. Environment variables can override the fixed 60 Hz.
