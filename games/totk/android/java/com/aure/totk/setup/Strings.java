@@ -181,7 +181,7 @@ final class Strings {
     static String optionText(String key) {
         switch (key) {
             case "frame_rate": return "How often the game itself updates. 30 fps is what the game was made for; "
-                    + "outside Snapdragon 8 Elite-class chips, it uses its own clock with fixed presentation timing and latency. "
+                    + "on Snapdragon 7 Gen 4-class chips, it uses its own clock with fixed presentation timing and latency. "
                     + "40 fps is a middle ground: Smoothest on 120 Hz displays; on 60 Hz it is uneven. "
                     + "The app requests 120 Hz but cannot override your display settings. "
                     + "40, 60 and Unlimited turn frame generation off. 60 fps doubles the work for the processor and GPU; busy areas may drop below it. "

@@ -126,9 +126,9 @@ final class Settings {
         int n = option.values.length, i = option.index(get(key));
         set(key, option.values[((i + direction) % n + n) % n]);
     }
-    /** One policy boundary for native 30: leave the Elite class unchanged, including unknown chips in the rollout. */
+    /** Duo-qualified native 30 policy only: Thor regressed cadence; all other chip classes retain their old bytes. */
     private boolean oneTickThirty() {
-        return !"Snapdragon 8 Elite class".equals(chipClass)
+        return "Snapdragon 7 Gen 4 class".equals(chipClass)
                 && "30".equals(get("frame_rate")) && !"on".equals(get("frame_gen"));
     }
     /** Frame generation and own-clock producers fix latency; they must not queue acquire slack. */

@@ -6,10 +6,11 @@ the game version it runs is shown separately. versionCode = major × 10000 + min
 ## Unreleased
 
 ### Graphics
-- Use a one-tick 33.3 ms producer with fixed presentation slots for menu 30 fps outside Snapdragon 8 Elite-class
-  chips, with frame generation off. Lock latency as “Fixed for 30 fps”; retain Elite 30 and frame generation unchanged.
+- Use a one-tick 33.3 ms producer with fixed presentation slots for menu 30 fps only on the Duo's Snapdragon 7 Gen 4
+  class, with frame generation off. Lock latency as “Fixed for 30 fps”; retain all other chips and frame generation unchanged.
   Duo Light30 reduced >50 ms frames/window from 3.05 to 0.12, with about 30 fps and a normal game clock.
-  Thor qualification is pending and Odin is untested; see the [frame-rate evidence and limits](games/totk/android/APP.md#frame-rate).
+  Exclude Thor: ~16.7 ms holds reached 6.0% (2% limit), while ~33 ms holds fell 98.9% → 87.7%, despite improved p99.
+  Odin is untested; see the [frame-rate evidence and limits](games/totk/android/APP.md#frame-rate).
 
 ## 1.1.0 (versionCode 10100), game 1.4.3
 

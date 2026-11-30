@@ -4303,11 +4303,12 @@ moving-picture quality. Host emulation/graph identity cannot establish those res
 ## Frame rate
 
 Without menu settings, the runtime defaults to the game's shipping 30 fps controller (`TOTK_FPS60=0`). The menu's
-native **30 fps** choice now uses an own-clock producer outside Snapdragon 8 Elite-class chips (including unknown
-chips), with frame generation off. Elite 30 remains byte-identical to the previous menu policy. There is no new
-preference, preset or device recommendation. This is not the separate 60 fps landing policy.
+native **30 fps** choice uses an own-clock producer **only on the Duo's Snapdragon 7 Gen 4 class**
+(`CQ7790S`, `CQ7790M`, `SM7750`), with frame generation off. Thor (8 Gen 2), 8 Elite and unknown SoCs retain
+main's exact 30 fps bytes and selectable latency. There is no new preference, preset or device recommendation.
+This is not the separate 60 fps landing policy.
 
-The non-Elite 30 block is exactly:
+The Duo-class native30 block is exactly:
 
 ```ini
 TOTK_FPS60=1
@@ -4338,8 +4339,12 @@ at about 30. The ~33 ms framework-fence cadence share rose **97.7% to 99.3%**; ~
 HUD clock was normal and pictures/smokes were clean. Percentiles are window maxima, not pooled frame percentiles;
 fence bins are delivered proxies, not panel scanout. Source: `.scratch/perf/one-tick30/duo/report.md`;
 product landing/probes/APK: `.scratch/perf/one-tick30/landing.md`.
-Thor 30 qualification is pending, Odin is untested, and unknown chips have no device evidence. This is one
-scene/quartet, not a general performance or latency guarantee. No device validation of the landing APK is claimed.
+**Thor rejection:** the same own-clock 30/fixed-slot policy failed the no-regression cadence rule: ~16.7 ms holds
+rose to **6.0%** (limit **2%**) and ~33 ms holds fell **98.9% → 87.7%**. Fps, p95 and >50 ms were **SAME**,
+and p99 was **BETTER**, but the cadence regression excludes the Thor's 8 Gen 2 class from this rollout.
+Source: `.scratch/perf/one-tick30/thor/report.md`. Odin is untested and unknown chips have no device evidence;
+both retain their prior policy. These are scene/quartet results, not general performance or latency guarantees.
+No device validation of the narrowed landing APK is claimed.
 
 The menu's **Frame rate** choices are **30 / 40 / 60 fps / Unlimited**; no preset or device recommendation changes.
 **40 fps** is a real-game-update cap, not frame generation, and keeps measured `TOTK_REALTIME=1` game speed.
