@@ -68,7 +68,7 @@ static void present_timeline_invalidate_locked(void) { invalidations++; }
 '''
         source += section(frontend, 'static int64_t display_period_ns =', 'static unsigned present_pending;')
         source += section(frontend, '/* Lock-free producer clock publication.', '/* -1 leaves that lifecycle facet')
-        source += section(frontend, 'int runtime_android_present_clock(', 'int runtime_android_present_timeline_active(')
+        source += section(frontend, 'int runtime_android_present_clock(', 'int runtime_android_present_slack_active(')
         source += section(frontend, 'static void display_refresh(', 'static void display_frame_observe(')
         source += 'static void configure_slots(const char *slots) {\n' + section(
             frontend, '    int slot_mode = vk_present_slots_config(slots);', '    present_timeline_configure();') + '}\n'

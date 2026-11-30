@@ -20,6 +20,10 @@ the game version it runs is shown separately. versionCode = major × 10000 + min
   60 fps frame (15 ms). Odin: 0.45 W less USB power, CPU/GPU peaks 1.6/1.75 °C lower, p95 31.0 → 28.6 ms, 40 fps
   unchanged; Thor unchanged. `TOTK_ADPF_PRODUCER_PERIOD=0` restores the old target.
 
+### Developer tools
+- Add default-off `TOTK_PRESENT_SLACK_STATS=1` ordinary-AHB deadline-slack histograms using display0 API timelines.
+  Bounded lock-free snapshots and 300-apply summaries only; no pacing, transaction tagging or target changes.
+
 ## 1.1.0 (versionCode 10100), game 1.4.3
 
 Released 2026-11-28.

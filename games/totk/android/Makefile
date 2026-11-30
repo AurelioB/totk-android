@@ -462,6 +462,11 @@ presentslottest: $(OUT)/presentslottest
 $(OUT)/presentslottest: $(TOTK)/android/gfx/test_present_slots.c $(TOTK)/android/gfx/vk_present_slots.h $(TOTK)/android/gfx/framegen_slots.h $(TOTK)/android/gfx/vk_present_fence.h $(TOTK)/android/gfx/vk_present_cadence.h $(TOTK)/runtime/present_clock.h $(TOTK)/runtime/present_timeline.h $(TOTK)/runtime/present_predict.h
 	@mkdir -p $(dir $@)
 	$(CC) $(HOSTTEST_FLAGS) -O2 -Werror -o $@ $<
+.PHONY: presentslacktest
+presentslacktest: $(OUT)/presentslacktest
+$(OUT)/presentslacktest: $(TOTK)/android/gfx/test_present_slack.c $(TOTK)/runtime/present_slack.h $(TOTK)/runtime/present_timeline.h $(TOTK)/android/gfx/vk_present_cadence.h
+	@mkdir -p $(dir $@)
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -pthread -o $@ $<
 presentfencetest: $(OUT)/presentfencetest
 $(OUT)/presentfencetest: $(TOTK)/android/gfx/test_present_fence.c $(TOTK)/android/gfx/vk_present_fence.h $(TOTK)/android/gfx/vk_present_cadence.h $(TOTK)/runtime/present_predict.h
 	@mkdir -p $(dir $@)
@@ -591,6 +596,7 @@ clean:
 	rm -f $(OUT)/texelregiontest
 	rm -f $(OUT)/vkcanvastest
 	rm -f $(OUT)/poolfintest
+	rm -f $(OUT)/presentslacktest
 	rm -f $(VKTEST_FRONTEND) $(VKTEST_FRONTEND:.o=.d)
 .PHONY: all clean vkprobe vktest vktest-app threadplacetest frametimelinetest framefencetest acquireclocktest displaypacetest displayclocktest acquireslacktest predictpacetest predictbudgettest adrenogmemtest fpsautotest fpsautoscenetest fpsautoblocktest presentfencetest vktest-overlay vkposttest companiontest FORCE psotracetest
 .PHONY: framegenslottest presentslottest vkframegentest framegenmathtest framegenbudgettest framegendeptest gpuitimingtest

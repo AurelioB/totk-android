@@ -153,6 +153,8 @@ static pthread_cond_t predict_cv;   /* CLOCK_MONOTONIC, initialized before callb
  * callback variant for its entire lifetime; display_mu owns every snapshot and
  * its refresh/lifecycle epoch. No callback-data pointer escapes the callback. */
 static _Atomic int present_timeline_on;
+static _Atomic int present_slack_on; /* admission precedes the display/guest threads; lifecycle may already run */
+static runtime_present_slack_snapshot present_slack_snapshot;
 static _Atomic int adaptive_slots_requested, adaptive_slots_on;
 static struct {
     void (*post_vsync)(AChoreographer *, AChoreographer_vsyncCallback, void *);
@@ -170,6 +172,7 @@ static int present_timeline_window, present_timeline_paused;
 static void present_timeline_invalidate_locked(void) {
     present_timeline_generation++;
     present_timeline_snapshot.count = 0;
+    if (present_slack_on) runtime_present_slack_publish(&present_slack_snapshot,&present_timeline_snapshot);
     if (runtime_android_adaptive_slots_active())
         adaptive_slots_epoch_ns = runtime_now_ns();
 }
@@ -662,6 +665,10 @@ int runtime_android_present_clock(uint64_t *frame_ns, uint64_t *refresh_ns) {
     pthread_mutex_unlock(&display_mu);
     return ready;
 }
+int runtime_android_present_slack_active(void) { return atomic_load_explicit(&present_slack_on,memory_order_relaxed); }
+int runtime_android_present_slack_snapshot(runtime_present_timelines *out) {
+    return present_slack_on && out && runtime_present_slack_read(&present_slack_snapshot,out);
+}
 int runtime_android_present_timeline_active(void) {
     return atomic_load_explicit(&present_timeline_on, memory_order_relaxed);
 }
@@ -986,6 +993,20 @@ static const char *present_timeline_load_api(void) {
         !present_timeline_api.expected ? "expected-presentation getter unavailable" :
         !present_timeline_api.deadline ? "timeline-deadline getter unavailable" : NULL;
 }
+static void present_slack_configure(void) {
+    const char *request=getenv("TOTK_PRESENT_SLACK_STATS"), *framegen=getenv("TOTK_FRAMEGEN");
+    const char *reason=NULL;
+    int selected=runtime_present_slack_selected(request);
+    if (selected) {
+        if (framegen && *framegen && strcmp(framegen,"0")) reason="ordinary non-framegen AHB only";
+        else if (android_get_device_api_level()<33) reason="requires Android API33";
+        else reason=present_timeline_load_api();
+        atomic_store_explicit(&present_slack_on,!reason,memory_order_relaxed);
+    }
+    fprintf(stderr,"[totk-present-slack] TOTK_PRESENT_SLACK_STATS=%d requested=%s reason=%s; logging only, display0, no transaction/timing policy changes\n",
+        present_slack_on,request ? request:"unset",
+        reason ? reason:selected ? "admitted":request && strcmp(request,"0") ? "expected exact 0 or 1":"default off");
+}
 static void present_timeline_configure(void) {
     const char *request = getenv("TOTK_PRESENT_TIMELINE");
     if (!request || !strcmp(request, "0")) return;
@@ -1070,6 +1091,7 @@ static void present_timeline_publish_locked(const AChoreographerFrameCallbackDat
             if (valid) present_timeline_snapshot.count = count;
         }
     }
+    if (present_slack_on) runtime_present_slack_publish(&present_slack_snapshot,&present_timeline_snapshot);
     published += present_timeline_snapshot.count != 0;
     unavailable += present_timeline_snapshot.count == 0;
     if (callbacks % 300 == 0) {
@@ -1150,7 +1172,7 @@ static void *display_thread(void *arg) {
     AChoreographer *choreographer = AChoreographer_getInstance();
     if (!choreographer) runtime_fail("display Choreographer");
     AChoreographer_registerRefreshRateCallback(choreographer, display_refresh, NULL);
-    if (runtime_android_present_timeline_active() || runtime_android_adaptive_slots_active())
+    if (runtime_android_present_timeline_active() || runtime_android_adaptive_slots_active() || present_slack_on)
         present_timeline_api.post_vsync(choreographer, display_vsync, choreographer);
     else
         AChoreographer_postFrameCallback64(choreographer, display_frame, choreographer);
@@ -1169,6 +1191,7 @@ static int android_display_vsync_start(void) {
     present_slots_auto = slot_mode == VK_PRESENT_SLOTS_CONFIG_AUTO40;
     present_timeline_configure();
     adaptive_slots_configure();
+    present_slack_configure();
     acquire_clock_on = acquire && !strcmp(acquire, "vsync");
     predict_requested = slack && !strcmp(slack, "predict") && present_slots_on &&
                         !display_pace_on && !acquire_clock_on;

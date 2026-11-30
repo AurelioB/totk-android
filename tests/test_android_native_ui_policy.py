@@ -101,6 +101,9 @@ int main(int argc,char **argv) {
 #include "present_clock.h"
 #include "display_pace.h"
 #include "present_timeline.h"
+#include "present_slack.h"
+static _Atomic int present_slack_on;
+static runtime_present_slack_snapshot present_slack_snapshot;
 static pthread_mutex_t display_mu = PTHREAD_MUTEX_INITIALIZER;
 static int present_slots_on=1,present_slots_auto,display_refresh_observed;
 static unsigned display_callback_calibrated,display_fence_calibrated;
@@ -143,9 +146,11 @@ int main(int argc, char **argv) {
         present_timeline_generation=7; present_timeline_snapshot.count=2;
         runtime_display_lock_observation published;
         present_timeline_window=1; present_timeline_paused=0;
+        present_slack_on=1; atomic_store(&present_slack_snapshot.count,2);
         present_timeline_lifecycle(-1,1);
         int paused=present_timeline_generation==8 && !present_timeline_snapshot.count &&
             present_timeline_window==1 && present_timeline_paused==1 &&
+            !atomic_load(&present_slack_snapshot.count) && atomic_load(&present_slack_snapshot.sequence)==2 &&
             adaptive_slots_epoch_ns==1001 && adaptive_lifecycle_calls==1 && adaptive_window==-1 && adaptive_paused==1 &&
             watch_paused==1 && runtime_android_display_lock_clock(&published,1000) && published.epoch==8;
         present_timeline_snapshot.count=2;
@@ -163,7 +168,8 @@ int main(int argc, char **argv) {
         printf("%d %d %d %d\\n",paused,destroyed,resumed,
             present_timeline_generation==11 && !present_timeline_snapshot.count &&
             adaptive_slots_epoch_ns==1004 && adaptive_lifecycle_calls==4 && adaptive_window==-1 && adaptive_paused==-1 &&
-            runtime_android_display_lock_clock(&published,1000) && published.epoch==11);
+            runtime_android_display_lock_clock(&published,1000) && published.epoch==11 &&
+            !atomic_load(&present_slack_snapshot.count) && atomic_load(&present_slack_snapshot.sequence)==8);
         return 0;
     }
     if (!strcmp(argv[1], "resize-current")) on_window_resized(&activity, &current_window);
