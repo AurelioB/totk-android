@@ -4302,10 +4302,44 @@ moving-picture quality. Host emulation/graph identity cannot establish those res
 
 ## Frame rate
 
-The app runs the game's shipping frame controller: a steady 30 fps (`TOTK_FPS60=0` by default). The 60 FPS patch the
-Mac build uses lets the controller drop to one display tick whenever a frame's work fits it; a handheld that can't hold
-60 then only renders a few surplus frames. On the AYN Thor that was 31.8 fps at 4.94 W against 30.0 fps at 4.81 W.
-`TOTK_FPS60=1` in `totk.env` turns the patch on.
+Without menu settings, the runtime defaults to the game's shipping 30 fps controller (`TOTK_FPS60=0`). The menu's
+native **30 fps** choice now uses an own-clock producer outside Snapdragon 8 Elite-class chips (including unknown
+chips), with frame generation off. Elite 30 remains byte-identical to the previous menu policy. There is no new
+preference, preset or device recommendation. This is not the separate 60 fps landing policy.
+
+The non-Elite 30 block is exactly:
+
+```ini
+TOTK_FPS60=1
+TOTK_REALTIME=1
+TOTK_UNCAPPED=1
+TOTK_UNCAPPED_HZ=30
+TOTK_UNCAPPED_INTERVAL=1
+TOTK_ACQUIRE_CLOCK=0
+TOTK_PACE=0
+TOTK_FPS_AUTO=0
+TOTK_PRESENT_SLOTS=1
+TOTK_ACQUIRE_SLACK=0
+```
+
+Here FPS60 only admits the existing own-clock path: one producer tick is **33.3 ms**, not one 16.7 ms panel refresh.
+It overrides the game's ordinary interval-2/interval-3 choices with one own-clock tick, removing the controller's
+interval-3 (~50 ms) holds without raising the 30 fps cap. Fixed present slots map that requested 33.3 ms duration
+to two refreshes on a 60 Hz display, limiting producer/panel phase slips. They do not guarantee deadlines or
+panel scanout. Realtime preserves normal game speed; scripted-camera safety remains in force. Acquire-clock,
+adaptive fps and competing pacing are off. Latency is locked with **Fixed for 30 fps**, and generic FPS60=0 and
+selectable-latency lines are not also emitted. The stored latency choice returns at a selectable rate.
+Frame generation retains its separate locked real30 block unchanged; 40/60/Unlimited transitions remove and
+restore this block rather than accumulating settings. Explicit developer `totk.env` overrides still win.
+
+**Evidence:** the Duo's Light30 Hateno restart quartet on published 1.1.0 reduced >50 ms frames per 300-frame
+window from **3.05 to 0.12**, p95 from **49.9 to 39.3 ms**, and p99 from **55.5 to 46.6 ms**, with fps unchanged
+at about 30. The ~33 ms framework-fence cadence share rose **97.7% to 99.3%**; ~16.7 ms share was **0.29%**.
+HUD clock was normal and pictures/smokes were clean. Percentiles are window maxima, not pooled frame percentiles;
+fence bins are delivered proxies, not panel scanout. Source: `.scratch/perf/one-tick30/duo/report.md`;
+product landing/probes/APK: `.scratch/perf/one-tick30/landing.md`.
+Thor 30 qualification is pending, Odin is untested, and unknown chips have no device evidence. This is one
+scene/quartet, not a general performance or latency guarantee. No device validation of the landing APK is claimed.
 
 The menu's **Frame rate** choices are **30 / 40 / 60 fps / Unlimited**; no preset or device recommendation changes.
 **40 fps** is a real-game-update cap, not frame generation, and keeps measured `TOTK_REALTIME=1` game speed.

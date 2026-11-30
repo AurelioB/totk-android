@@ -3,6 +3,14 @@
 All notable changes to TotK Native for Android (`com.aure.totk`). The app follows [semantic versioning](https://semver.org);
 the game version it runs is shown separately. versionCode = major × 10000 + minor × 100 + patch.
 
+## Unreleased
+
+### Graphics
+- Use a one-tick 33.3 ms producer with fixed presentation slots for menu 30 fps outside Snapdragon 8 Elite-class
+  chips, with frame generation off. Lock latency as “Fixed for 30 fps”; retain Elite 30 and frame generation unchanged.
+  Duo Light30 reduced >50 ms frames/window from 3.05 to 0.12, with about 30 fps and a normal game clock.
+  Thor qualification is pending and Odin is untested; see the [frame-rate evidence and limits](games/totk/android/APP.md#frame-rate).
+
 ## 1.1.0 (versionCode 10100), game 1.4.3
 
 Released 2026-11-28.

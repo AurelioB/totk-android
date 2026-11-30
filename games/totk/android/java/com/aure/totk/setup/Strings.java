@@ -86,8 +86,13 @@ final class Strings {
     static final String WHEN_STARTS = "when the game starts";
     static final String LOCKED_FRAMEGEN = "Set by frame generation";
     static String latencyConstraint(Settings settings) {
-        return "40".equals(settings.get("frame_rate")) ? "Fixed for 40 fps"
-                : "unlimited".equals(settings.get("frame_rate")) ? "Fixed for Unlimited" : LOCKED_FRAMEGEN;
+        if ("on".equals(settings.get("frame_gen"))) return LOCKED_FRAMEGEN;
+        switch (settings.get("frame_rate")) {
+            case "30": return "Fixed for 30 fps";
+            case "40": return "Fixed for 40 fps";
+            case "unlimited": return "Fixed for Unlimited";
+            default: return LOCKED_FRAMEGEN;
+        }
     }
     static final String NEEDS_UPSCALER = "Needs an upscaler (FSR 1 or Snapdragon GSR)";
     static final String HOLD = "Yes · press ";
@@ -175,7 +180,8 @@ final class Strings {
     }
     static String optionText(String key) {
         switch (key) {
-            case "frame_rate": return "How often the game itself updates. 30 fps is what the game was made for. "
+            case "frame_rate": return "How often the game itself updates. 30 fps is what the game was made for; "
+                    + "outside Snapdragon 8 Elite-class chips, it uses its own clock with fixed presentation timing and latency. "
                     + "40 fps is a middle ground: Smoothest on 120 Hz displays; on 60 Hz it is uneven. "
                     + "The app requests 120 Hz but cannot override your display settings. "
                     + "40, 60 and Unlimited turn frame generation off. 60 fps doubles the work for the processor and GPU; busy areas may drop below it. "
