@@ -55,9 +55,11 @@ static _Atomic int cpu_split_applied;
 static totk_live_cache cpu_split_live;
 static int target_pct_launch = 90, target_pct_applied = 90;
 static totk_live_cache target_pct_live;
-/* TOTK_ADPF_PRODUCER_PERIOD=1 (launch only, default 0): the span target follows a configured producer ceiling below
- * 60 Hz (TOTK_UNCAPPED=1 with TOTK_UNCAPPED_HZ=30..59, the 40 fps choice) instead of the native 16.7ms period. */
+/* TOTK_ADPF_PRODUCER_PERIOD (launch only, default on; =0 restores the native period): the span target follows a
+ * configured producer ceiling below 60 Hz (TOTK_UNCAPPED=1 with TOTK_UNCAPPED_HZ=30..59, the 40 fps choice) instead
+ * of the native 16.7ms period. */
 static int producer_hz;
+static int producer_period_on(void) { const char *s = getenv("TOTK_ADPF_PRODUCER_PERIOD"); return !s || strcmp(s, "0"); }
 static int64_t span_target(int pct) { return totk_adpf_span_target_hz(fps60, framegen, pct, producer_hz); }
 static _Atomic uint64_t frame_start, gpu_published;
 static totk_adpf_pacing span_pacing;
@@ -99,10 +101,10 @@ static void log_refinements(void) {
         "CPU=span minus present/texture queue wait; total unchanged" : "unavailable (no API35 report2), no-op");
     fprintf(stderr, "[totk-perf] TOTK_ADPF_TARGET_PCT=%d (launch, live): configured period margin; needs TOTK_ADPF_GPU=1%s\n",
         target_pct_applied, mode ? "" : "; no ADPF session, no-op");
-    int requested = is_one("TOTK_ADPF_PRODUCER_PERIOD");
-    if (requested || producer_hz)
-        fprintf(stderr, "[totk-perf] TOTK_ADPF_PRODUCER_PERIOD=%d (launch): %s%s\n", requested,
-            producer_hz ? "span target follows the producer ceiling" :
+    int requested = producer_period_on();
+    if (producer_hz || getenv("TOTK_ADPF_PRODUCER_PERIOD"))
+        fprintf(stderr, "[totk-perf] TOTK_ADPF_PRODUCER_PERIOD=%d (launch; default 1, =0 off): %s%s\n", requested,
+            producer_hz ? "span target follows the producer ceiling" : !requested ? "off, native period" :
             "no producer ceiling in 30..59 Hz (needs TOTK_UNCAPPED=1 and TOTK_UNCAPPED_HZ=30..59), native period",
             producer_hz ? (framegen || !fps60 ? " (inactive: needs TOTK_FPS60=1 without frame generation)" : "") : "");
 }
@@ -148,7 +150,7 @@ static void configure(void) {
     }
     target_pct_applied = target_pct_launch;
     int ceiling;
-    if (is_one("TOTK_ADPF_PRODUCER_PERIOD") && is_one("TOTK_UNCAPPED") && cap && totk_live_decimal(cap, 30, 59, &ceiling))
+    if (producer_period_on() && is_one("TOTK_UNCAPPED") && cap && totk_live_decimal(cap, 30, 59, &ceiling))
         producer_hz = ceiling;
     const char *slack = getenv("TOTK_ACQUIRE_SLACK");
     lattice = is_one("TOTK_PRESENT_SLOTS") || physical_clock;

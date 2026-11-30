@@ -153,7 +153,7 @@ static inline uint64_t totk_adpf_cpu(uint64_t span, uint64_t queue_wait, int spl
  * The target defaults to 90 % of the configured frame period (16.7ms native60, else 33.3ms), capped at 33.3ms. It never
  * follows the controller's current interval: after a drop to 30 or 20fps that period as the target would ask for
  * clocks that keep the frame that slow. producer_hz is a configured producer ceiling below 60 (the 40 fps choice
- * paces at 25 ms, TOTK_ADPF_PRODUCER_PERIOD=1); 0 or any value outside 30..59 keeps the native period. */
+ * paces at 25 ms; TOTK_ADPF_PRODUCER_PERIOD, default on); 0 or any value outside 30..59 keeps the native period. */
 static inline int64_t totk_adpf_span_target_hz(int fps60, int framegen, int pct, int producer_hz) {
     if (pct < 50 || pct > 100) pct = 90;
     int64_t period = !framegen && fps60 ? 16666667 : 33333333;

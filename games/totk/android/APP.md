@@ -4605,11 +4605,12 @@ configured period; `80` gives 13.333 ms at native60 or 26.667 ms at real30. It n
 Live changes apply at the next presented frame, before reporting, and clear the load-hint streak. Invalid launch
 values log and retain 90. Compare fps/p95, GPU clocks and sustained temperature/power against the 90-percent control.
 
-`TOTK_ADPF_PRODUCER_PERIOD=1` (default 0, launch only) makes the span target follow a configured producer ceiling
-below 60 Hz (`TOTK_UNCAPPED=1` with `TOTK_UNCAPPED_HZ=30..59`): at the 40 fps choice the target becomes 22.5 ms
-(90 % of 25 ms) instead of the native60 15 ms, which asks for clocks a 60 fps frame would need. It needs
-`TOTK_FPS60=1` without frame generation; the start-up line `[totk-perf] TOTK_ADPF_PRODUCER_PERIOD=` names the arm.
-Measure at 40 fps with gpu_feed on: GPU/CPU clock residency, power and temperature, with fps/p95 held in view.
+`TOTK_ADPF_PRODUCER_PERIOD` (default on, launch only; `=0` restores the native period) makes the span target follow a
+configured producer ceiling below 60 Hz (`TOTK_UNCAPPED=1` with `TOTK_UNCAPPED_HZ=30..59`): at the 40 fps choice the
+target becomes 22.5 ms (90 % of 25 ms) instead of the native60 15 ms, which asked for clocks a 60 fps frame would need.
+It needs `TOTK_FPS60=1` without frame generation; the start-up line `[totk-perf] TOTK_ADPF_PRODUCER_PERIOD=` names it.
+Measured at 40 fps with gpu_feed on (restart quartets, 600 s Hateno standing): Odin USB power −0.45 W, CPU/GPU peaks
+−1.6/−1.75 °C, p95 31.0 → 28.6 ms, fps 40.0 in both arms; Thor unchanged (its GPU already sits at the clock cap).
 
 ### FPS60 controller, fallback and diagnostics (1.4.3)
 

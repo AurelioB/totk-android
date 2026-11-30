@@ -11,6 +11,9 @@ the game version it runs is shown separately. versionCode = major × 10000 + min
   Duo Light30 reduced >50 ms frames/window from 3.05 to 0.12, with about 30 fps and a normal game clock.
   Exclude Thor: ~16.7 ms holds reached 6.0% (2% limit), while ~33 ms holds fell 98.9% → 87.7%, despite improved p99.
   Odin is untested; see the [frame-rate evidence and limits](games/totk/android/APP.md#frame-rate).
+- At 40 fps with “Keep the GPU busy”, ask Android for clocks matching the 25 ms frame (22.5 ms target) instead of a
+  60 fps frame (15 ms). Odin: 0.45 W less USB power, CPU/GPU peaks 1.6/1.75 °C lower, p95 31.0 → 28.6 ms, 40 fps
+  unchanged; Thor unchanged. `TOTK_ADPF_PRODUCER_PERIOD=0` restores the old target.
 
 ## 1.1.0 (versionCode 10100), game 1.4.3
 
