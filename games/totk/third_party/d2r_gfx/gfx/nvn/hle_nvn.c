@@ -3562,6 +3562,7 @@ extern int runtime_cutscene_present_floor_active(void) __attribute__((weak_impor
 static uint64_t uncapped_producer_period(uint64_t requested, uint64_t now) {
     static uncapped_display_lock clock;
     static uint64_t logged_period;
+    static uint64_t rejected_target, rejected_refresh;
     if (!g_uncapped_display_lock) return requested;
     uint64_t period = requested, callback = 0, refresh = 0;
     runtime_display_period_observation observation = {0};
@@ -3578,13 +3579,20 @@ static uint64_t uncapped_producer_period(uint64_t requested, uint64_t now) {
         active = 0;
     period = uncapped_display_lock_period(&clock, requested, refresh,
         observation.nominal_ns, active, now);
+    if (clock.non_integral) {
+        if (rejected_target != requested || rejected_refresh != refresh)
+            LOG("[totk-display-lock] not locked: target %.3f ms is not a whole number of refreshes (%.3f ms)",
+                requested / 1e6, refresh / 1e6);
+        rejected_target = requested; rejected_refresh = refresh;
+    } else rejected_target = rejected_refresh = 0;
     if (period != logged_period) {
         LOG("[totk-display-lock] period=%llu ns requested=%llu ns refresh=%llu ns n=%u source=%s; %s",
             (unsigned long long)period, (unsigned long long)requested,
             (unsigned long long)refresh, clock.ticks,
             observation.fence_calibrated ? "present-fence" :
             observation.callback_calibrated ? "Choreographer" : "nominal-warmup",
-            clock.period_ns ? "locked" : "fixed fallback (warmup/inactive/cutscene)");
+            clock.period_ns ? "locked" : clock.non_integral ? "not locked (non-integer refresh ratio)" :
+            "fixed fallback (warmup/inactive/cutscene)");
         logged_period = period;
     }
     return period;

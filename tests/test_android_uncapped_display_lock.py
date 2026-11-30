@@ -25,7 +25,7 @@ class UncappedDisplayLock(unittest.TestCase):
 #include "games/totk/android/gfx/vk_present_slots.h"
 #include <assert.h>
 #include <stdio.h>
-#define LOG(...) fprintf(stderr, __VA_ARGS__)
+#define LOG(...) do { fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); } while (0)
 enum { MFX_OFF, MFX_HALF };
 static int g_uncapped_display_lock, g_uncapped_display_slots, g_hz = 30;
 static int uncapped = 1, deterministic, mfx, cutscene, ready = 1;
@@ -76,6 +76,22 @@ int main(void) {
     cutscene = 1; assert(uncapped_producer_period(25000000, 16) == 25000000); cutscene = 0;
     observed.effective_ns = 1;
     assert(uncapped_producer_period(25000000, 17) == 25000000);
+    g_hz = 40; g_uncapped_display_slots = VK_PRESENT_SLOTS_CONFIG_FIXED;
+    observed = (runtime_display_period_observation){.effective_ns=16648602,
+        .nominal_ns=16666667, .callback_calibrated=1};
+    assert(uncapped_producer_period(25000000, 18) == 25000000); /* 1.50 refreshes: no quantization. */
+    assert(uncapped_producer_period(25000000, 19) == 25000000); /* No duplicate reason. */
+    observed.effective_ns = observed.nominal_ns = 16742000;
+    assert(uncapped_producer_period(25000000, 20) == 25000000); /* Duo cannot become60fps. */
+    assert(uncapped_producer_period(25000000, 21) == 25000000);
+    observed.effective_ns = observed.nominal_ns = 11111111;
+    assert(uncapped_producer_period(25000000, 22) == 25000000); /* 2.25 refreshes: no lock. */
+    assert(uncapped_producer_period(25000000, 23) == 25000000);
+    g_hz = 30;
+    assert(uncapped_producer_period(33333333, 24) == 33233333); /* 30fps@90: exactly3. */
+    g_hz = 40;
+    assert(uncapped_producer_period(25000000, 25) == 25000000); /* Re-entry logs a new refusal. */
+    assert(uncapped_producer_period(25000000, 26) == 25000000);
     g_hz = 120; g_uncapped_display_slots = 0;
     assert(uncapped_producer_period(8333333, 18) == 8333333); /* Unlimited/slot0. */
     return 0;
@@ -89,6 +105,10 @@ int main(void) {
                              '-I', str(ROOT), str(path), '-o', str(binary)], [str(binary)]):
                 result = subprocess.run(command, capture_output=True, text=True, timeout=30)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(result.stderr.count('not locked: target 25.000 ms is not a whole number of refreshes (16.649 ms)'), 1)
+            self.assertEqual(result.stderr.count('not locked: target 25.000 ms is not a whole number of refreshes (16.742 ms)'), 1)
+            self.assertEqual(result.stderr.count('not locked: target 25.000 ms is not a whole number of refreshes (11.111 ms)'), 2)
+            print(result.stderr, end='')
 
     def test_android_constructor_then_launch_settings_and_logs(self):
         """Run the real registration constructor before env setup/log redirect."""

@@ -17,30 +17,56 @@ static void periods(void) {
         uint64_t period = uncapped_display_lock_period(&p, target, refresh, refresh, 1, 2);
         uint64_t slot = refresh * expected[rate][i], margin = slot * 3000 / 1000000;
         if (margin < 100000) margin = 100000;
-        assert(p.ticks == expected[rate][i] && period == slot - margin && period < slot);
-        printf("target=%u refresh=%llu n=%u period=%llu margin=%llu\n", rate ? 40 : 30,
-            (unsigned long long)refresh, p.ticks, (unsigned long long)period, (unsigned long long)margin);
+        int whole = !rate || i == 2;
+        assert(p.ticks == expected[rate][i]);
+        if (whole) assert(!p.non_integral && period == slot - margin && period < slot);
+        else assert(p.non_integral && !p.period_ns && period == target);
+        printf("target=%u refresh=%llu n=%u period=%llu margin=%llu %s\n", rate ? 40 : 30,
+            (unsigned long long)refresh, p.ticks, (unsigned long long)period,
+            (unsigned long long)(whole ? margin : 0), whole ? "locked" : "not-whole/fixed");
         /* Both directions cross an untrusted new-mode warm-up first. */
         assert(uncapped_display_lock_period(&p, target, 8333333, 8333333, 0, 3) == target);
         period = uncapped_display_lock_period(&p, target, 8333333, 8333333, 1, 4);
         assert(p.ticks == (rate ? 3u : 4u) && period < p.ticks * 8333333ull);
         assert(uncapped_display_lock_period(&p, target, 16648602, 16666667, 0, 5) == target);
         period = uncapped_display_lock_period(&p, target, 16648602, 16666667, 1, 6);
-        assert(p.ticks == 2 && period < 2 * 16648602ull);
+        if (rate) {
+            assert(p.non_integral && period == target); /* 40fps@60 cannot become30fps. */
+            period = uncapped_display_lock_period(&p, target, 8333333, 8333333, 1, 6);
+            assert(!p.non_integral && p.ticks == 3 && period < 3 * 8333333ull);
+        } else assert(!p.non_integral && p.ticks == 2 && period < 2 * 16648602ull);
         /* Same-epoch upward changes are time- and amplitude-bounded. */
         uint64_t before = period;
-        uint64_t larger = rate ? 16650000 : 16742000;
-        assert(uncapped_display_lock_period(&p, target, larger, 16666667, 1, 7) == before);
-        period = uncapped_display_lock_period(&p, target, larger, 16666667, 1, 1000000006);
+        uint64_t nominal = rate ? 8333333 : 16666667;
+        uint64_t larger = rate ? 8336000 : 16742000;
+        assert(uncapped_display_lock_period(&p, target, larger, nominal, 1, 7) == before);
+        period = uncapped_display_lock_period(&p, target, larger, nominal, 1, 1000000006);
         assert(period <= before + UNCAPPED_DISPLAY_LOCK_SLEW_NS);
         assert(period < p.ticks * larger);
-        period = uncapped_display_lock_period(&p, target, 16600000, 16666667, 1, 1000000007);
-        assert(period < p.ticks * 16600000ull); /* Downward safety ceiling beats slew. */
+        uint64_t smaller = rate ? 8330000 : 16600000;
+        period = uncapped_display_lock_period(&p, target, smaller, nominal, 1, 1000000007);
+        assert(period < p.ticks * smaller); /* Downward safety ceiling beats slew. */
         const uint64_t invalid[] = {0, 1, 1000000, 1000000000, UINT64_MAX};
         for (unsigned j = 0; j < sizeof invalid / sizeof *invalid; j++)
             assert(uncapped_display_lock_period(&p, target, invalid[j], invalid[j], 1, 9) == target);
         assert(uncapped_display_lock_period(&p, target, 40000000, 8333333, 1, 10) == target);
     }
+}
+
+static void whole_number_boundaries(void) {
+    uncapped_display_lock p = {0};
+    /* Inclusive3% of n refreshes; one nanosecond outside either edge refuses.
+     * Returning to an integer cadence must clear the refusal and old state. */
+    assert(uncapped_display_lock_period(&p, 30900000, 10000000, 10000000, 1, 1) == 29900000);
+    assert(p.ticks == 3 && !p.non_integral);
+    assert(uncapped_display_lock_period(&p, 30900001, 10000000, 10000000, 1, 2) == 30900001);
+    assert(p.non_integral && !p.period_ns);
+    assert(uncapped_display_lock_period(&p, 29100000, 10000000, 10000000, 1, 3) == 29900000);
+    assert(p.ticks == 3 && !p.non_integral);
+    assert(uncapped_display_lock_period(&p, 29099999, 10000000, 10000000, 1, 4) == 29099999);
+    assert(p.non_integral && !p.period_ns);
+    assert(uncapped_display_lock_period(&p, 30000000, 10000000, 10000000, 1, 5) == 29900000);
+    assert(!p.non_integral && p.ticks == 3);
 }
 
 static unsigned simulate(uint64_t refresh, int locked, unsigned jitter_ms) {
@@ -68,6 +94,7 @@ static unsigned simulate(uint64_t refresh, int locked, unsigned jitter_ms) {
 }
 int main(void) {
     periods();
+    whole_number_boundaries();
     const uint64_t refreshes[] = {16648602, 16742000};
     for (unsigned i = 0; i < 2; i++) for (unsigned jitter = 1; jitter <= 2; jitter++) {
         unsigned fixed = simulate(refreshes[i], 0, jitter), locked = simulate(refreshes[i], 1, jitter);

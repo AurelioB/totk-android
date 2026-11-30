@@ -4336,8 +4336,11 @@ restore this block rather than accumulating settings. Explicit developer `totk.e
 `TOTK_UNCAPPED_DISPLAY_LOCK=1` (default `0`) is read once at first live present, after Android loads launch settings,
 and logged as `[totk-display-lock]` (never from the pre-settings NVN constructor). It adjusts only the Android own-clock
 producer with fixed slots (`1`), or auto40 while observed120Hz slots are active; queued slot durations stay unchanged.
-After trusted Choreographer/present-fence calibration, use `n=max(1,round(target/refresh))` and `n*refresh-max(0.3%,0.1ms)`;
-the margin gains one60Hz refresh in about167 frames at30fps, not a jitter-sized head start. Warm-up, invalid clocks,
+After trusted Choreographer/present-fence calibration, use `n=max(1,round(target/refresh))` only if
+`abs(target-n*refresh)<=3%*(n*refresh)`; otherwise keep the requested period and log `not locked: target ...`.
+This admits fractional-rate30fps/60Hz and40fps/120Hz, but never changes40fps on60/90Hz into another frame rate.
+For admitted clocks use `n*refresh-max(0.3%,0.1ms)`; the margin gains one60Hz refresh in about167 frames at30fps.
+Warm-up, invalid clocks,
 slots0/Unlimited, deterministic/interpolated/capped modes and active cutscene floors retain their existing period.
 Period changes are logged; same-mode increases slew by at most0.1ms/second, decreases clamp immediately below the new
 slot ceiling, and refresh epochs restart calibration. Realtime game steps are untouched. Compare slot-late counts and

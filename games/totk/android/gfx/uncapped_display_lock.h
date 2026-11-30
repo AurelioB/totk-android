@@ -9,12 +9,15 @@ enum {
      * the100us minimum covers sub-material calibration drift, not GPU jitter. */
     UNCAPPED_DISPLAY_LOCK_MARGIN_PPM = 3000,
     UNCAPPED_DISPLAY_LOCK_MARGIN_MIN_NS = 100000,
-    UNCAPPED_DISPLAY_LOCK_SLEW_NS = 100000
+    UNCAPPED_DISPLAY_LOCK_SLEW_NS = 100000,
+    /* Relative to the nearest n-refresh duration: allows fractional-rate
+     * panels/calibration, but never quantizes a genuine fractional cadence. */
+    UNCAPPED_DISPLAY_LOCK_WHOLE_PCT = 3
 };
 #define UNCAPPED_DISPLAY_LOCK_UPDATE_NS UINT64_C(1000000000)
 typedef struct {
     uint64_t period_ns, updated_ns, nominal_ns;
-    unsigned ticks;
+    unsigned ticks, non_integral;
 } uncapped_display_lock;
 static inline int uncapped_display_lock_config(const char *value) {
     return value && !strcmp(value, "1");
@@ -42,11 +45,17 @@ static inline uint64_t uncapped_display_lock_period(uncapped_display_lock *p,
     unsigned ticks = (unsigned)((target_ns + refresh_ns / 2) / refresh_ns);
     if (!ticks) ticks = 1;
     uint64_t slot = ticks * refresh_ns;
+    distance = target_ns > slot ? target_ns - slot : slot - target_ns;
+    if (distance * 100 > slot * UNCAPPED_DISPLAY_LOCK_WHOLE_PCT) {
+        *p = (uncapped_display_lock){.ticks = ticks, .non_integral = 1};
+        return target_ns;
+    }
     uint64_t margin = slot * UNCAPPED_DISPLAY_LOCK_MARGIN_PPM / 1000000;
     if (margin < UNCAPPED_DISPLAY_LOCK_MARGIN_MIN_NS) margin = UNCAPPED_DISPLAY_LOCK_MARGIN_MIN_NS;
     uint64_t desired = slot - margin;
     if (!p->period_ns || p->nominal_ns != nominal_ns || p->ticks != ticks) {
-        *p = (uncapped_display_lock){desired, now_ns, nominal_ns, ticks};
+        *p = (uncapped_display_lock){.period_ns = desired, .updated_ns = now_ns,
+            .nominal_ns = nominal_ns, .ticks = ticks};
     } else if (p->period_ns > desired ||
             (now_ns >= p->updated_ns && now_ns - p->updated_ns >= UNCAPPED_DISPLAY_LOCK_UPDATE_NS)) {
         uint64_t ceiling = p->period_ns + UNCAPPED_DISPLAY_LOCK_SLEW_NS;
