@@ -3,6 +3,7 @@
 #pragma once
 #include <stdint.h>
 #include <string.h>
+#include "uncapped_display_margin.h"
 
 enum {
     /* 0.3% gains one refresh only every ~167 30fps frames at60Hz;

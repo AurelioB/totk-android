@@ -42,7 +42,7 @@
 #if defined(__ANDROID__) && defined(TOTK_ANDROID_APP)
 #include "../../../../android/gfx/uncapped_display_lock.h"
 #include "../../../../android/gfx/vk_present_slots.h"
-static int g_uncapped_display_lock, g_uncapped_display_slots;
+static int g_uncapped_display_lock, g_uncapped_display_slots, g_uncapped_display_margin;
 #endif
 #include <mach/mach_time.h>
 #include <setjmp.h>
@@ -3361,6 +3361,7 @@ static void present_cfg(const win_t *o) {
     if (!display_lock_started) {
         display_lock_started = 1;
         g_uncapped_display_lock = uncapped_display_lock_config(getenv("TOTK_UNCAPPED_DISPLAY_LOCK"));
+        g_uncapped_display_margin = uncapped_display_margin_config(getenv("TOTK_UNCAPPED_DISPLAY_LOCK_MARGIN"));
         g_uncapped_display_slots = vk_present_slots_config(getenv("TOTK_PRESENT_SLOTS"));
         if (g_uncapped_display_slots == VK_PRESENT_SLOTS_CONFIG_AUTO40) {
             const char *u = getenv("TOTK_UNCAPPED"), *hz = getenv("TOTK_UNCAPPED_HZ");
@@ -3368,6 +3369,8 @@ static void present_cfg(const win_t *o) {
                 g_uncapped_display_slots = VK_PRESENT_SLOTS_CONFIG_OFF;
         }
         LOG("[totk-display-lock] TOTK_UNCAPPED_DISPLAY_LOCK=%d (default 0); producer only, trusted clock + active slots; margin=max(3000ppm,100000ns)", g_uncapped_display_lock);
+        LOG("[totk-display-margin] TOTK_UNCAPPED_DISPLAY_LOCK_MARGIN=%s (default fixed); adaptive step=100000ns/1s quiet=60s decay=10000ns/5s cap=2%% of slot",
+            g_uncapped_display_margin ? "adaptive" : "fixed");
     }
 #endif
     if (g_hz >= 0) return;
@@ -3561,6 +3564,7 @@ extern int runtime_cutscene_present_floor_active(void) __attribute__((weak_impor
  * ahead; auto40 still receives exactly25ms and reserves three120Hz refreshes. */
 static uint64_t uncapped_producer_period(uint64_t requested, uint64_t now) {
     static uncapped_display_lock clock;
+    static uncapped_display_margin margin;
     static uint64_t logged_period;
     static uint64_t rejected_target, rejected_refresh;
     if (!g_uncapped_display_lock) return requested;
@@ -3578,6 +3582,26 @@ static uint64_t uncapped_producer_period(uint64_t requested, uint64_t now) {
         active = 0;
     period = uncapped_display_lock_period(&clock, requested, refresh,
         observation.nominal_ns, active, now);
+    if (g_uncapped_display_margin) {
+        runtime_present_slot_events events = runtime_android_present_slot_events();
+        uint64_t slot = clock.period_ns ? clock.ticks * refresh : 0;
+        uint64_t minimum = slot * UNCAPPED_DISPLAY_LOCK_MARGIN_PPM / 1000000;
+        if (minimum < UNCAPPED_DISPLAY_LOCK_MARGIN_MIN_NS) minimum = UNCAPPED_DISPLAY_LOCK_MARGIN_MIN_NS;
+        uint64_t before = margin.extra_ns;
+        uint64_t extra = uncapped_display_margin_update(&margin, slot, minimum,
+            observation.nominal_ns, clock.ticks, events.late, events.skipped, observation.epoch, now);
+        if (extra != before)
+            LOG("[totk-display-margin] extra=%llu ns minimum=%llu ns cap=%llu ns late=%llu skipped=%llu; %s",
+                (unsigned long long)extra, (unsigned long long)minimum,
+                (unsigned long long)(slot * UNCAPPED_MARGIN_CAP_PCT / 100),
+                (unsigned long long)events.late, (unsigned long long)events.skipped,
+                !slot ? "inactive reset" : extra > before ? "widen" : "quiet decay/clock clamp");
+        if (slot) {
+            uint64_t lead = slot - period + extra;
+            uint64_t cap = slot * UNCAPPED_MARGIN_CAP_PCT / 100;
+            period = slot - (lead > cap ? cap : lead);
+        }
+    }
     if (clock.non_integral) {
         if (rejected_target != requested || rejected_refresh != refresh)
             LOG("[totk-display-lock] not locked: target %.3f ms is not a whole number of refreshes (%.3f ms)",

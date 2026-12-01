@@ -7738,6 +7738,25 @@ static void pres_predict_feedback(pres_buf *b, unsigned path, uint64_t ready_ns,
         b->ready_ns - release + preparation_ns, allowance_ns);
     b->prediction_done = 1;
 }
+/* Lock-free reservation event publication. The existing reservation owner is
+ * the sole writer (not the compositor callback); lifetime totals never reset
+ * at the300-frame diagnostic boundary. Independent counts need no seqlock. */
+static _Atomic uint64_t g_reservation_late, g_reservation_skipped;
+_Static_assert(ATOMIC_LLONG_LOCK_FREE == 2 && ATOMIC_LONG_LOCK_FREE == 2,
+    "reservation feedback requires lock-free64-bit stores");
+static void pres_slot_feedback(int late, uint64_t skipped) {
+    static uint64_t total_late, total_skipped;
+    if (late) atomic_store_explicit(&g_reservation_late, ++total_late, memory_order_relaxed);
+    if (skipped) {
+        total_skipped += skipped;
+        atomic_store_explicit(&g_reservation_skipped, total_skipped, memory_order_relaxed);
+    }
+}
+runtime_present_slot_events runtime_android_present_slot_events(void) {
+    return (runtime_present_slot_events){
+        .late=atomic_load_explicit(&g_reservation_late, memory_order_relaxed),
+        .skipped=atomic_load_explicit(&g_reservation_skipped, memory_order_relaxed)};
+}
 /* This snapshot never waits for a callback. Reserve before enqueue so any
  * producer scheduling cost remains before timeline handoff, not presenter
  * delay. Only the presenter may block on the display clock. */
@@ -7800,6 +7819,7 @@ static void pres_slot_reserve(pres_buf *b, double requested_period) {
         logged = 1;
     }
     uint64_t delay = now > slot.desired_ns ? now - slot.desired_ns : 0;
+    pres_slot_feedback(delay != 0, slot.skipped);
     late += delay != 0; skipped += slot.skipped; if (delay > worst_late) worst_late = delay;
     if (++count % 300 == 0) {
         LOGV("window present slots, last 300 reservations: %llu late when reserved, worst %.3f ms; %llu whole phase slots skipped (not scanout measurements)",

@@ -97,15 +97,106 @@ static unsigned simulate(uint64_t refresh, int locked, unsigned jitter_ms) {
     }
     return misses;
 }
+static uint64_t margin_at(uncapped_display_margin *p, uint64_t slot, uint64_t late,
+        uint64_t skipped, uint64_t epoch, uint64_t seconds) {
+    uint64_t minimum = slot * 3000 / 1000000;
+    if (minimum < 100000) minimum = 100000;
+    return uncapped_display_margin_update(p, slot, minimum, 16666667, 2,
+        late, skipped, epoch, seconds * UINT64_C(1000000000));
+}
+static void margin_controller(void) {
+    assert(!uncapped_display_margin_config(NULL));
+    assert(!uncapped_display_margin_config("fixed"));
+    assert(!uncapped_display_margin_config("1"));
+    assert(!uncapped_display_margin_config("Adaptive"));
+    assert(uncapped_display_margin_config("adaptive"));
+    uncapped_display_margin p = {0};
+    const uint64_t slot = 2 * UINT64_C(16742000);
+    const uint64_t maximum = slot * 2 / 100 - slot * 3000 / 1000000;
+    assert(margin_at(&p, slot, 0, 0, 1, 0) == 0);
+    /* Burst size is not a gain multiplier; same-window events are retained. */
+    assert(margin_at(&p, slot, 100, 0, 1, 1) == 100000);
+    assert(margin_at(&p, slot, 100000, 5, 1, 1) == 100000);
+    assert(margin_at(&p, slot, 100000, 5, 1, 2) == 200000);
+    assert(margin_at(&p, slot, 100000, 6, 1, 3) == 300000); /* skip-only */
+    for (unsigned second = 4; second <= 120; second++) {
+        uint64_t before = p.extra_ns;
+        uint64_t extra = margin_at(&p, slot, 100000 + second, 6, 1, second);
+        assert(extra >= before && extra <= maximum && extra - before <= 100000);
+    }
+    assert(p.extra_ns == maximum);
+    assert(margin_at(&p, slot, 100120, 6, 1, 179) == maximum);
+    assert(margin_at(&p, slot, 100120, 6, 1, 180) == maximum - 10000);
+    assert(margin_at(&p, slot, 100120, 6, 1, 184) == maximum - 10000);
+    assert(margin_at(&p, slot, 100120, 6, 1, 185) == maximum - 20000);
+    for (unsigned second = 186; second < 500; second++) {
+        uint64_t before = p.extra_ns;
+        uint64_t extra = margin_at(&p, slot, 100120, 6, 1, second);
+        assert(extra <= before && before - extra <= 10000);
+    }
+    assert(!p.extra_ns);
+    assert(margin_at(&p, slot, 100121, 6, 1, 500) == 100000);
+    assert(!margin_at(&p, slot, 100121, 6, 2, 501)); /* same nominal, new epoch */
+    assert(!margin_at(&p, slot, 100122, 7, 2, 0)); /* backwards time resets */
+    assert(margin_at(&p, slot, 100123, 7, 2, 1) == 100000);
+    assert(!margin_at(&p, 0, 200000, 1000, 2, 2)); /* inactive debt discarded */
+    assert(!margin_at(&p, slot, 200000, 1000, 2, 3));
+    /* A reduced physical cap clamps immediately, even within the window. */
+    p.extra_ns = maximum;
+    assert(margin_at(&p, 20000000, 200000, 1000, 2, 3) == 300000);
+    puts("adaptive controller: step/window/skip-only/cap/120s burst/quiet decay/epoch/inactive/clamp passed");
+}
+typedef struct { uint64_t late, skipped; unsigned up, down; } margin_sim_result;
+static margin_sim_result simulate_margin(uint64_t refresh, int adaptive, unsigned jitter_ms) {
+    const uint64_t base = UINT64_C(1000000000), target = 33333333;
+    uncapped_display_lock clock = {0}; uncapped_display_margin margin = {0};
+    vk_present_slots slots = {0}; margin_sim_result result = {0};
+    uint64_t scheduled = base, previous = 0, extra = 0;
+    uint32_t random = 0x71c3a95;
+    for (unsigned frame = 0; frame < 10000; frame++) {
+        uint64_t period = uncapped_display_lock_period(&clock, target, refresh, refresh, 1, scheduled);
+        if (adaptive) {
+            uint64_t next = uncapped_display_margin_update(&margin, 2 * refresh,
+                2 * refresh - period, refresh, 2, result.late, result.skipped, 1, scheduled);
+            result.up += next > extra; result.down += next < extra; extra = next;
+            period -= extra;
+        }
+        random = random * 1664525u + 1013904223u;
+        int64_t jitter = (int64_t)(random % (2 * jitter_ms * 1000000u + 1)) - jitter_ms * 1000000;
+        uint64_t hitch = frame && frame % 997 == 0 ? 100000000 :
+            frame && frame % 257 == 0 ? 50000000 : 0;
+        uint64_t arrival = (uint64_t)((int64_t)(scheduled + hitch) + jitter);
+        if (previous && arrival + 2 * refresh < previous) arrival = previous - 2 * refresh;
+        uint64_t callback = base - refresh + (arrival - (base - refresh)) / refresh * refresh;
+        vk_present_slot slot = vk_present_slots_reserve(&slots, 1, callback, refresh, 2, arrival);
+        assert(slot.mode == VK_PRESENT_SLOTS_ACTIVE && period < 2 * refresh);
+        result.late += arrival > slot.desired_ns; result.skipped += slot.skipped;
+        previous = slot.desired_ns;
+        scheduled += period + hitch; /* A real hitch displaces subsequent work. */
+        if (scheduled + 2 * refresh < previous) scheduled = previous - 2 * refresh;
+    }
+    return result;
+}
 int main(void) {
     periods();
     whole_number_boundaries();
+    margin_controller();
     const uint64_t refreshes[] = {16648602, 16742000};
     for (unsigned i = 0; i < 2; i++) for (unsigned jitter = 1; jitter <= 2; jitter++) {
         unsigned fixed = simulate(refreshes[i], 0, jitter), locked = simulate(refreshes[i], 1, jitter);
         printf("simulation refresh=%llu jitter=+/-%ums frames=10000 fixed_misses=%u (%.2f%%) locked_misses=%u (%.2f%%)\n",
             (unsigned long long)refreshes[i], jitter, fixed, fixed / 100.0, locked, locked / 100.0);
         assert(locked <= fixed && locked == 0);
+    }
+    for (unsigned i = 0; i < 2; i++) for (unsigned jitter = 1; jitter <= 2; jitter++) {
+        margin_sim_result fixed = simulate_margin(refreshes[i], 0, jitter);
+        margin_sim_result adaptive = simulate_margin(refreshes[i], 1, jitter);
+        printf("adaptive simulation refresh=%llu jitter=+/-%ums frames=10000 hitches=50ms/257,100ms/997 fixed_late=%llu adaptive_late=%llu fixed_skipped=%llu adaptive_skipped=%llu increases=%u decreases=%u\n",
+            (unsigned long long)refreshes[i], jitter,
+            (unsigned long long)fixed.late, (unsigned long long)adaptive.late,
+            (unsigned long long)fixed.skipped, (unsigned long long)adaptive.skipped,
+            adaptive.up, adaptive.down);
+        assert(adaptive.late < fixed.late && adaptive.up && !adaptive.down);
     }
     puts("uncapped display-lock fixtures passed");
     return 0;

@@ -414,7 +414,7 @@ $(OUT)/displayclocktest: $(TOTK)/android/gfx/test_display_clock.c $(TOTK)/androi
 	@mkdir -p $(dir $@)
 	$(CC) $(HOSTTEST_FLAGS) -o $@ $<
 uncappeddisplaylocktest: $(OUT)/uncappeddisplaylocktest
-$(OUT)/uncappeddisplaylocktest: $(TOTK)/android/gfx/test_uncapped_display_lock.c $(TOTK)/android/gfx/uncapped_display_lock.h $(TOTK)/android/gfx/vk_present_slots.h
+$(OUT)/uncappeddisplaylocktest: $(TOTK)/android/gfx/test_uncapped_display_lock.c $(TOTK)/android/gfx/uncapped_display_lock.h $(TOTK)/android/gfx/uncapped_display_margin.h $(TOTK)/android/gfx/vk_present_slots.h
 	@mkdir -p $(dir $@)
 	$(CC) $(HOSTTEST_FLAGS) -O2 -Werror -o $@ $<
 acquireslacktest: $(OUT)/acquireslacktest

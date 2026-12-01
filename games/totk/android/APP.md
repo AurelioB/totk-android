@@ -4352,6 +4352,12 @@ Period changes are logged; same-mode increases slew by at most0.1ms/second, decr
 slot ceiling, and refresh epochs restart calibration. Realtime game steps are untouched. Compare slot-late counts and
 fence cadence in matched restart quartets. Developer `TOTK_UNCAPPED_DISPLAY_LOCK=0` in `totk.env` overrides the menu.
 
+`TOTK_UNCAPPED_DISPLAY_LOCK_MARGIN=fixed` (default) preserves the exact period values above; `adaptive` is opt-in
+and read/logged once alongside the lock. Only while locked, cumulative lock-free late-reservation/skip feedback
+widens lead by at most0.1ms/second, bounded to2% of the slot; after60s quiet it shrinks by0.01ms/5s.
+Every adjustment is logged as `[totk-display-margin]`; inactive/new-clock state drops old feedback debt.
+Compare fixed/adaptive slot-late totals, framework-fence cadence and game-frame tails in matched restart quartets.
+
 **Evidence:** the Duo's Light30 Hateno restart quartet on published 1.1.0 reduced >50 ms frames per 300-frame
 window from **3.05 to 0.12**, p95 from **49.9 to 39.3 ms**, and p99 from **55.5 to 46.6 ms**, with fps unchanged
 at about 30. The ~33 ms framework-fence cadence share rose **97.7% to 99.3%**; ~16.7 ms share was **0.29%**.
