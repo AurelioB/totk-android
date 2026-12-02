@@ -1377,7 +1377,9 @@ static const char *const settings_keys[] = {
     "TOTK_REALTIME", "TOTK_FRAME_LAG", "TOTK_FPS_AUTO", "DM_PRESENT_HZ", "DM_PRESENT_INTERVAL", "TOTK_PRESENT_SLOTS",
     "TOTK_VK_PRESENT", "TOTK_ACQUIRE_CLOCK", "TOTK_PACE", "TOTK_ASYNC_REPLAY",
     /* Own-clock producers and validated display-rate requests (not observed modes). */
-    "TOTK_UNCAPPED", "TOTK_UNCAPPED_HZ", "TOTK_UNCAPPED_INTERVAL", "TOTK_UNCAPPED_DISPLAY_LOCK",
+    "TOTK_UNCAPPED", "TOTK_UNCAPPED_HZ", "TOTK_UNCAPPED_INTERVAL",
+    /* Accept existing Thor settings.env files; the menu now relies on the runtime default. */
+    "TOTK_UNCAPPED_DISPLAY_LOCK",
     "TOTK_FRAME_RATE_HINT", "TOTK_FRAME_RATE_HINT_HZ",
     "TOTK_DATA_DIR",
 };

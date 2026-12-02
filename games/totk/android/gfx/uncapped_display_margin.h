@@ -18,7 +18,7 @@ typedef struct {
     unsigned ticks, initialized;
 } uncapped_display_margin;
 static inline int uncapped_display_margin_config(const char *value) {
-    return value && !strcmp(value, "adaptive");
+    return !value || !strcmp(value, "adaptive");
 }
 /* Reset inactive/new-clock epochs against CURRENT counts: loading and
  * cutscene events must not become debt when the own clock resumes. A burst

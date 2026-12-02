@@ -7,12 +7,15 @@ the game version it runs is shown separately. versionCode = major × 10000 + min
 
 ### Graphics
 - Use an own-clock 30 fps producer with fixed presentation slots on the Duo's Snapdragon 7 Gen 4 class and the
-  Thor's Snapdragon 8 Gen 2 class, with frame generation off and latency “Fixed for 30 fps”. The Thor also enables the
-  self-adjusting display lock (`TOTK_UNCAPPED_DISPLAY_LOCK`), which locks the producer to two measured refreshes; without
-  it the Thor's 60.07 Hz panel drifted against a fixed 30.000 Hz clock (6.0% ~16.7 ms holds). Duo Light30: >50 ms
-  frames/window 3.05 → 0.12 at about 30 fps. Thor with the lock: all primary metrics unchanged against its native 30
-  preset, ~16.7 ms holds 0.19% / 0.06%, normal game clock. Elite, unknown chips and every other mode are unchanged.
-  `TOTK_UNCAPPED_DISPLAY_LOCK=0` in totk.env still wins. See the [frame-rate evidence and limits](games/totk/android/APP.md#frame-rate).
+  Thor's Snapdragon 8 Gen 2 class, with frame generation off and latency “Fixed for 30 fps”. Duo Light30: >50 ms
+  frames/window 3.05 → 0.12 at about 30 fps. Elite, unknown chips and every other mode are unchanged.
+- Lock own-clock fixed-slot pacing to the measured display refresh by default, with an automatic margin that widens
+  after late frames and narrows again when quiet. A fixed 30.000 Hz clock drifted against the Thor's 60.07 Hz panel
+  (6.0% ~16.7 ms holds); with the lock the Thor's 30 fps holds fell to about 0.2% with all other metrics unchanged.
+  The Duo's 30 fps showed no regression and fewer late frames (20 → 5 and 3 → 1 per restart pair); 40 fps at a
+  verified 120 Hz was unchanged. 60 fps, Unlimited and frame generation keep their timing. Set
+  `TOTK_UNCAPPED_DISPLAY_LOCK=0` in `totk.env` to disable the lock, or `TOTK_UNCAPPED_DISPLAY_LOCK_MARGIN=fixed`
+  to keep its original fixed lead. See the [frame-rate evidence and limits](games/totk/android/APP.md#frame-rate).
 - At 40 fps with “Keep the GPU busy”, ask Android for clocks matching the 25 ms frame (22.5 ms target) instead of a
   60 fps frame (15 ms). Odin: 0.45 W less USB power, CPU/GPU peaks 1.6/1.75 °C lower, p95 31.0 → 28.6 ms, 40 fps
   unchanged; Thor unchanged. `TOTK_ADPF_PRODUCER_PERIOD=0` restores the old target.

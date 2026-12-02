@@ -21,7 +21,7 @@ typedef struct {
     unsigned ticks, non_integral;
 } uncapped_display_lock;
 static inline int uncapped_display_lock_config(const char *value) {
-    return value && !strcmp(value, "1");
+    return !value || !strcmp(value, "1");
 }
 /* Reject rates outside24..240Hz, including zero/overflow garbage. Calibration
  * already requires >=256 physical ticks and agreement within2% of nominal.

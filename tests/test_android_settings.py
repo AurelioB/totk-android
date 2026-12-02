@@ -30,7 +30,6 @@ FRAMEGEN = ['TOTK_FPS60=0', 'TOTK_FRAMEGEN=locked', 'TOTK_REALTIME=1', 'TOTK_FRA
 GPU_FEED = ['TOTK_VK_SPLIT_PASS_DRAWS=512', 'TOTK_ADPF_GPU=1']
 THIRTY = ['TOTK_FPS60=1', 'TOTK_REALTIME=1', 'TOTK_UNCAPPED=1', 'TOTK_UNCAPPED_HZ=30', 'TOTK_UNCAPPED_INTERVAL=1',
           'TOTK_ACQUIRE_CLOCK=0', 'TOTK_PACE=0', 'TOTK_FPS_AUTO=0', 'TOTK_PRESENT_SLOTS=1', 'TOTK_ACQUIRE_SLACK=0']
-THOR_THIRTY = THIRTY + ['TOTK_UNCAPPED_DISPLAY_LOCK=1']
 DUO_SOCS = ('CQ7790S', 'CQ7790M', 'SM7750', 'cq7790s', 'SM7750-AB')
 THOR_SOCS = ('QCS8550', 'QCM8550', 'SM8550', 'qcs8550', 'SM8550-AB')
 FORTY = ['TOTK_FPS60=1', 'TOTK_UNCAPPED=1', 'TOTK_UNCAPPED_HZ=40', 'TOTK_UNCAPPED_INTERVAL=1',
@@ -51,16 +50,11 @@ LEGACY_PRESET_ENV = {
     'smooth': ENV_HEADER + '\n'.join(FRAMEGEN) + '\nTOTK_RENDER_RES=1152x648\n' + ENV_TAIL,
     '60fps': ENV_HEADER + 'TOTK_FPS60=1\nTOTK_GPU_TIME=hardware\nTOTK_ACQUIRE_SLACK=1\n' + ENV_TAIL,
 }
-# Preserve the Duo's shipped block; only Thor adds display locking.
+# Duo and Thor share the block; display locking is a runtime default, not a menu line.
 PRESET_ENV = {
     **LEGACY_PRESET_ENV,
     'light': ENV_HEADER + '\n'.join(THIRTY) + '\nTOTK_RENDER_RES=960x540\n' + ENV_TAIL,
     'balanced': ENV_HEADER + '\n'.join(THIRTY) + '\n' + ENV_TAIL,
-}
-THOR_PRESET_ENV = {
-    **LEGACY_PRESET_ENV,
-    'light': ENV_HEADER + '\n'.join(THOR_THIRTY) + '\nTOTK_RENDER_RES=960x540\n' + ENV_TAIL,
-    'balanced': ENV_HEADER + '\n'.join(THOR_THIRTY) + '\n' + ENV_TAIL,
 }
 
 
@@ -244,7 +238,7 @@ class SettingsTests(unittest.TestCase):
                 self.assertEqual(actual, before)
                 for soc in THOR_SOCS + DUO_SOCS + (
                             'unknown', 'SM8650', 'XSM8750', 'CQ8725SA', 'XCQ7790S', 'SM77500', 'CQ7790SA', 'XQCS8550', 'SM85500'):
-                    expected = THOR_PRESET_ENV[preset] if soc in THOR_SOCS else PRESET_ENV[preset] if soc in DUO_SOCS else before
+                    expected = PRESET_ENV[preset] if soc in THOR_SOCS + DUO_SOCS else before
                     self.assertEqual(self.run_probe(f'envsocpreset {preset} {soc} en-GB')[0].replace('|', '\n'), expected)
                 for feed in ('off', 'on'):
                     values = self.values(self.run_probe(f'apply {preset} gpu_feed={feed}')[0])
@@ -310,8 +304,7 @@ class SettingsTests(unittest.TestCase):
                             expected = before
                             if rate == '30' and framegen == 'off' and soc in DUO_SOCS + THOR_SOCS:
                                 hints = GPU_FEED if feed == 'on' else []
-                                timing = THOR_THIRTY if soc in THOR_SOCS else THIRTY
-                                expected = ENV_HEADER + '\n'.join(timing + hints) + '\n' + ENV_TAIL
+                                expected = ENV_HEADER + '\n'.join(THIRTY + hints) + '\n' + ENV_TAIL
                             elif native60 and elite:
                                 expected = before.replace('TOTK_FPS60_HYSTERESIS=1\n',
                                                           'TOTK_FPS60_HYSTERESIS=1\nTOTK_FRAME_LAG=1\n')
@@ -334,9 +327,8 @@ class SettingsTests(unittest.TestCase):
                 with self.subTest(soc=soc, latency=latency):
                     prefix = f'frame_gen=off gpu_feed=off latency={latency}'
                     thirty = self.run_probe(f'envsoc {soc} en-GB {prefix} frame_rate=30')
-                    presets = THOR_PRESET_ENV if soc in THOR_SOCS else PRESET_ENV
                     expected = LEGACY_PRESET_ENV['balanced'].replace('TOTK_ACQUIRE_SLACK=1',
-                               'TOTK_ACQUIRE_SLACK=' + str(('responsive', 'balanced', 'smoothest').index(latency))) if not own_thirty else presets['balanced']
+                               'TOTK_ACQUIRE_SLACK=' + str(('responsive', 'balanced', 'smoothest').index(latency))) if not own_thirty else PRESET_ENV['balanced']
                     self.assertEqual(thirty[0].replace('|', '\n').encode(), expected.encode())
                     self.assertEqual(self.run_probe(f'latencysoc {soc} frame_rate=30'),
                                      ['true' if own_thirty else 'false'])
@@ -356,7 +348,7 @@ class SettingsTests(unittest.TestCase):
                     self.assertEqual(self.run_probe(f'envsetsoc {soc} en-GB {prefix} frame_rate=30 frame_gen=on'),
                                      self.run_probe(f'envsoc {soc} en-GB {prefix} frame_gen=on'))
 
-    def test_developer_zero_overrides_generated_policy(self):
+    def test_developer_zero_overrides_generated_and_stored_policy(self):
         compiler = shlex.split(os.environ.get('CC', 'cc'))
         if not compiler or not shutil.which(compiler[0]):
             self.skipTest('A native C compiler is required')
@@ -376,13 +368,19 @@ class SettingsTests(unittest.TestCase):
             binary = directory / 'probe'
             subprocess.run([*compiler, '-std=c11', str(probe), '-o', str(binary)], check=True, capture_output=True, text=True)
             settings, developer = directory / 'settings.env', directory / 'totk.env'
-            for soc, key in (('CQ8725S', 'TOTK_FRAME_LAG'), ('QCS8550', 'TOTK_UNCAPPED_DISPLAY_LOCK')):
-                with self.subTest(soc=soc, key=key):
-                    settings.write_text(self.run_probe(f'envfirst {soc} en-GB')[0].replace('|', '\n'))
+            for soc, key, stored in (('CQ8725S', 'TOTK_FRAME_LAG', False),
+                                     ('QCS8550', 'TOTK_UNCAPPED_DISPLAY_LOCK', False),
+                                     ('QCS8550', 'TOTK_UNCAPPED_DISPLAY_LOCK', True)):
+                with self.subTest(soc=soc, key=key, stored=stored):
+                    text = self.run_probe(f'envfirst {soc} en-GB')[0].replace('|', '\n')
+                    if stored:
+                        text += 'TOTK_UNCAPPED_DISPLAY_LOCK=1\n'  # previously generated Thor file
+                    settings.write_text(text)
                     developer.write_text(key + '=0\n')
                     result = subprocess.run([str(binary), str(settings), str(developer), key],
                                             check=True, capture_output=True, text=True)
-                    self.assertEqual(result.stdout.splitlines(), ['menu=1', 'developer=0'])
+                    menu = '1' if stored or key == 'TOTK_FRAME_LAG' else '(null)'
+                    self.assertEqual(result.stdout.splitlines(), ['menu=' + menu, 'developer=0'])
                     self.assertNotIn('ignored', result.stderr)
 
     def test_developer_hysteresis_override_wins_after_generated_settings(self):

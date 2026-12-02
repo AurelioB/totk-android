@@ -231,8 +231,6 @@ final class Settings {
             boolean sixty = "60".equals(get("frame_rate"));
             if (thirty) {
                 for (String setting : ONE_TICK_THIRTY_BLOCK) line(out, setting);
-                // Duo's display-lock p99 gate did not pass; preserve its shipped block exactly.
-                if ("Snapdragon 8 Gen 2 class".equals(chipClass)) line(out, "TOTK_UNCAPPED_DISPLAY_LOCK=1");
             } else line(out, "TOTK_FPS60=" + (sixty || forty || unlimited ? "1" : "0"));
             if (forty) {
                 // Keep a 25 ms producer clock even when Android limits the display to 60 Hz.

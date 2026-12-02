@@ -54,7 +54,7 @@ int main(void) {
     const uint64_t target = 33333333;
     observed = (runtime_display_period_observation){.effective_ns=16648602, .nominal_ns=16666667};
     g_uncapped_display_slots = VK_PRESENT_SLOTS_CONFIG_FIXED;
-    assert(uncapped_producer_period(target, 1) == target); /* Default off. */
+    assert(uncapped_producer_period(target, 1) == target); /* Explicit off. */
     g_uncapped_display_lock = 1;
     assert(uncapped_producer_period(target, 2) == target); /* Nominal warm-up. */
     observed.callback_calibrated = 1;
@@ -132,6 +132,11 @@ int main(void) {
         entry = source[start:source.index('    // 有窗口仍缺省', start)] + '    (void)o;\n}\n'
         start = source.index('static uint64_t uncapped_producer_period(')
         adapter = source[start:source.index('\n#endif', start)]
+        frontend = (ROOT / 'games/totk/runtime/frontend_android.c').read_text()
+        parser = frontend[frontend.index('static const char *const settings_keys[] = {'):
+                          frontend.index('/* settings.env\'s TOTK_DATA_DIR')]
+        parser += frontend[frontend.index('/* NAME=value per line;'):
+                           frontend.index('static void env_file(')]
         probe = r'''
 #define _GNU_SOURCE
 #define __ANDROID__ 1
@@ -142,7 +147,7 @@ int main(void) {
 #include "games/totk/android/gfx/vk_present_slots.h"
 #include <assert.h>
 #include <stdatomic.h>
-enum { MFX_OFF, NVN_NFUNC = 5 };
+enum { MFX_OFF, MFX_HALF, NVN_NFUNC = 5 };
 typedef struct { int interval; } win_t;
 typedef struct { const char *name; void *fn; } nvn_impl;
 static int _mh_execute_header, g_log;
@@ -163,9 +168,10 @@ static const void *getsectiondata(const void *image, const char *segment,
     (void)image; (void)segment; (void)section; *size = 0; return NULL;
 }
 static int g_uncapped_display_lock, g_uncapped_display_slots, g_uncapped_display_margin, g_hz = 30;
-static int uncapped_now(void) { return 1; }
+static int uncapped = 1, mfx;
+static int uncapped_now(void) { return uncapped; }
 int dm_detclock_enabled(void) { return 0; }
-static int mfx_enabled(void) { return MFX_OFF; }
+static int mfx_enabled(void) { return mfx; }
 static int (*runtime_cutscene_present_floor_active)(void);
 static uint64_t refresh = 16648602;
 runtime_present_slot_events runtime_android_present_slot_events(void) {
@@ -177,38 +183,52 @@ int runtime_android_display_lock_clock(runtime_display_lock_observation *out, ui
         .flags=RUNTIME_DISPLAY_LOCK_CALLBACK}; return 1;
 }
 '''
-        probe += registration + constructor + entry + adapter
+        probe += registration + constructor + entry + adapter + parser
         probe += r'''
 int main(int argc, char **argv) {
-    assert(argc == 3);
+    assert(argc == 4);
     for (unsigned i = 0; i < NVN_NFUNC; i++) assert(nvn_slot[i].fn == (void *)nvn_nop);
     /* Android loads settings.env/totk.env and opens its log AFTER ELF init. */
     assert(freopen(argv[2], "w", stderr));
-    int on = !strcmp(argv[1], "on") || !strcmp(argv[1], "auto") || !strcmp(argv[1], "invalid-auto");
-    if (!strcmp(argv[1], "default")) assert(!unsetenv("TOTK_UNCAPPED_DISPLAY_LOCK"));
-    else assert(!setenv("TOTK_UNCAPPED_DISPLAY_LOCK", "1", 1)); /* settings.env equivalent */
-    if (!on && strcmp(argv[1], "default")) assert(!setenv("TOTK_UNCAPPED_DISPLAY_LOCK", "0", 1)); /* developer override */
-    assert(!setenv("TOTK_UNCAPPED_DISPLAY_LOCK_MARGIN", !strcmp(argv[1], "on") ? "adaptive" : "fixed", 1));
+    int defaults = !strcmp(argv[1], "default"), duo = !strcmp(argv[1], "duo-menu");
+    int off = !strcmp(argv[1], "off"), sixty = !strcmp(argv[1], "sixty");
+    int unlimited = !strcmp(argv[1], "unlimited"), framegen = !strcmp(argv[1], "framegen");
+    int on = !off, adaptive = strcmp(argv[1], "on") && !off;
+    assert(!unsetenv("TOTK_UNCAPPED_DISPLAY_LOCK"));
+    assert(!unsetenv("TOTK_UNCAPPED_DISPLAY_LOCK_MARGIN"));
+    if (!defaults && !duo && !sixty && !unlimited && !framegen) {
+        assert(!setenv("TOTK_UNCAPPED_DISPLAY_LOCK", off ? "0" : "1", 1));
+        if (off || !strcmp(argv[1], "on"))
+            assert(!setenv("TOTK_UNCAPPED_DISPLAY_LOCK_MARGIN", "fixed", 1));
+    }
     int auto40 = !strcmp(argv[1], "auto") || !strcmp(argv[1], "invalid-auto");
     assert(!setenv("TOTK_PRESENT_SLOTS", auto40 ? "auto" : "1", 1));
     assert(!setenv("TOTK_UNCAPPED", !strcmp(argv[1], "invalid-auto") ? "0" : "1", 1));
     assert(!setenv("TOTK_UNCAPPED_HZ", auto40 ? "40" : "30", 1));
     if (auto40) { g_hz = 40; refresh = 8333333; }
+    if (duo) {
+        settings_file(argv[3]); /* Actual Java-generated Duo 30 block, with no lock override. */
+        assert(!getenv("TOTK_UNCAPPED_DISPLAY_LOCK"));
+        g_hz = atoi(getenv("TOTK_UNCAPPED_HZ")); refresh = 16742000;
+    }
+    if (sixty) { g_hz = 60; uncapped = 0; }
+    if (unlimited) { g_hz = 120; assert(!setenv("TOTK_PRESENT_SLOTS", "0", 1)); }
+    if (framegen) mfx = MFX_HALF;
     win_t window = {.interval = 1};
     present_cfg(&window); /* g_hz was preconfigured: init must precede its guard. */
     assert(g_uncapped_display_lock == on);
-    assert(g_uncapped_display_margin == !strcmp(argv[1], "on"));
+    assert(g_uncapped_display_margin == adaptive);
     uint64_t target = 1000000000ull / (unsigned)g_hz;
-    uint64_t expected = !strcmp(argv[1], "on") ? 33197204 :
+    uint64_t expected = duo ? 33383548 : defaults || !strcmp(argv[1], "on") ? 33197204 :
         !strcmp(argv[1], "auto") ? 24899999 : target;
     assert(uncapped_producer_period(target, 1000000000) == expected);
     /* Launch-only means no re-read or second startup/unchanged-period log. */
     assert(!setenv("TOTK_UNCAPPED_DISPLAY_LOCK", on ? "0" : "1", 1));
     assert(!setenv("TOTK_PRESENT_SLOTS", "0", 1));
-    assert(!setenv("TOTK_UNCAPPED_DISPLAY_LOCK_MARGIN", "fixed", 1));
+    assert(!setenv("TOTK_UNCAPPED_DISPLAY_LOCK_MARGIN", adaptive ? "fixed" : "adaptive", 1));
     present_cfg(&window);
     assert(g_uncapped_display_lock == on);
-    assert(g_uncapped_display_margin == !strcmp(argv[1], "on"));
+    assert(g_uncapped_display_margin == adaptive);
     assert(uncapped_producer_period(target, 2000000000) == expected);
     return 0;
 }
@@ -217,30 +237,51 @@ int main(int argc, char **argv) {
             path = Path(directory) / 'probe.c'
             binary = Path(directory) / 'probe'
             path.write_text(probe)
+            javac, java = shutil.which('javac'), shutil.which('java')
+            if not javac or not java:
+                self.skipTest('javac/java required for actual Duo menu fixture')
+            menu = ROOT / 'games/totk/android/java/com/aure/totk/setup/Settings.java'
+            labels = Path(directory) / 'Strings.java'
+            strings = (menu.parent / 'Strings.java').read_text()
+            label = strings[strings.index('    static String latencyConstraint('):
+                            strings.index('    static final String NEEDS_UPSCALER')]
+            labels.write_text('package com.aure.totk.setup;\nfinal class Strings {\n'
+                              'static final String LOCKED_FRAMEGEN = "Set by frame generation";\n' + label + '}\n')
+            subprocess.run([javac, '--release', '17', '-d', directory, str(menu),
+                            str(ROOT / 'games/totk/tests/settings/SettingsProbe.java'), str(labels)],
+                           check=True, capture_output=True, text=True, timeout=30)
+            generated = subprocess.run([java, '-cp', directory, 'com.aure.totk.setup.SettingsProbe'],
+                                       input='envsoc CQ7790S en-GB frame_rate=30 gpu_feed=off\n',
+                                       check=True, capture_output=True, text=True, timeout=30)
+            settings = Path(directory) / 'settings.env'
+            settings.write_text(generated.stdout.strip().replace('|', '\n'))
+            self.assertNotIn('TOTK_UNCAPPED_DISPLAY_LOCK', settings.read_text())
             result = subprocess.run([cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
                                      '-I', str(ROOT), str(path), '-o', str(binary)],
                                     capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            for mode in ('default', 'off', 'on', 'auto', 'invalid-auto'):
+            for mode in ('default', 'off', 'on', 'duo-menu', 'auto', 'invalid-auto', 'sixty', 'unlimited', 'framegen'):
                 with self.subTest(mode=mode):
                     log = Path(directory) / f'{mode}.log'
-                    env = dict(os.environ, TOTK_UNCAPPED_DISPLAY_LOCK='0' if mode in ('on', 'auto', 'invalid-auto') else '1')
+                    env = dict(os.environ, TOTK_UNCAPPED_DISPLAY_LOCK='1' if mode == 'off' else '0',
+                               TOTK_UNCAPPED_DISPLAY_LOCK_MARGIN='adaptive' if mode == 'off' else 'fixed')
                     env.pop('DM_NVN_PROF', None)
-                    result = subprocess.run([str(binary), mode, str(log)], env=env,
+                    result = subprocess.run([str(binary), mode, str(log), str(settings)], env=env,
                                             capture_output=True, text=True, timeout=30)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertNotIn('[totk-display-lock]', result.stderr)  # pre-launch constructor sink
                     text = log.read_text()
-                    on = mode in ('on', 'auto', 'invalid-auto')
-                    banner = f'[totk-display-lock] TOTK_UNCAPPED_DISPLAY_LOCK={int(on)} '
+                    on = mode != 'off'
+                    adaptive = mode not in ('off', 'on')
+                    banner = f'[totk-display-lock] TOTK_UNCAPPED_DISPLAY_LOCK={int(on)} (default 1)'
                     self.assertEqual(text.count(banner), 1, text)
                     self.assertEqual(text.count('[totk-display-margin] TOTK_UNCAPPED_DISPLAY_LOCK_MARGIN='), 1)
-                    self.assertIn(f'TOTK_UNCAPPED_DISPLAY_LOCK_MARGIN={"adaptive" if mode == "on" else "fixed"} ', text)
-                    self.assertEqual(text.count('[totk-display-lock] period='), int(on), text)
-                    if mode in ('on', 'auto'):
-                        period = 33197204 if mode == 'on' else 24899999
+                    self.assertIn(f'TOTK_UNCAPPED_DISPLAY_LOCK_MARGIN={"adaptive" if adaptive else "fixed"} (default adaptive)', text)
+                    locked = mode in ('default', 'on', 'duo-menu', 'auto')
+                    self.assertEqual('source=Choreographer; locked' in text, locked, text)
+                    if locked:
+                        period = 33383548 if mode == 'duo-menu' else 24899999 if mode == 'auto' else 33197204
                         self.assertIn(f'period={period} ns ', text)
-                        self.assertIn('source=Choreographer; locked', text)
                     print(f'Android constructor/launch fixture mode={mode}: {text}', end='')
 
     def test_real_clock_publication_without_producer_mutex(self):

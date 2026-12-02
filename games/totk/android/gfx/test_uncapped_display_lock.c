@@ -7,7 +7,7 @@
 static void periods(void) {
     const uint64_t refreshes[] = {16648602, 16742000, 8333333, 11111111};
     const unsigned expected[][4] = {{2, 2, 4, 3}, {2, 1, 3, 2}};
-    assert(!uncapped_display_lock_config(NULL));
+    assert(uncapped_display_lock_config(NULL));
     assert(!uncapped_display_lock_config("0") && !uncapped_display_lock_config("true"));
     assert(uncapped_display_lock_config("1"));
     for (unsigned rate = 0; rate < 2; rate++) for (unsigned i = 0; i < 4; i++) {
@@ -105,7 +105,7 @@ static uint64_t margin_at(uncapped_display_margin *p, uint64_t slot, uint64_t la
         late, skipped, epoch, seconds * UINT64_C(1000000000));
 }
 static void margin_controller(void) {
-    assert(!uncapped_display_margin_config(NULL));
+    assert(uncapped_display_margin_config(NULL));
     assert(!uncapped_display_margin_config("fixed"));
     assert(!uncapped_display_margin_config("1"));
     assert(!uncapped_display_margin_config("Adaptive"));

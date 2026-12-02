@@ -4324,8 +4324,8 @@ TOTK_PRESENT_SLOTS=1
 TOTK_ACQUIRE_SLACK=0
 ```
 
-Thor alone appends `TOTK_UNCAPPED_DISPLAY_LOCK=1` to this block. Duo's bytes remain unchanged:
-its separate display-lock p99 gate did not pass. No other frame-rate or frame-generation block gains the line.
+Neither device appends a display-lock selector: both now use the runtime's default-on lock and automatic margin.
+The old Thor `TOTK_UNCAPPED_DISPLAY_LOCK=1` line remains accepted in stored `settings.env` files.
 
 Here FPS60 only admits the existing own-clock path: one producer tick is **33.3 ms**, not one 16.7 ms panel refresh.
 It overrides the game's ordinary interval-2/interval-3 choices with one own-clock tick, removing the controller's
@@ -4337,23 +4337,23 @@ selectable-latency lines are not also emitted. The stored latency choice returns
 Frame generation retains its separate locked real30 block unchanged; 40/60/Unlimited transitions remove and
 restore this block rather than accumulating settings. Explicit developer `totk.env` overrides still win.
 
-`TOTK_UNCAPPED_DISPLAY_LOCK=1` (runtime default `0`; menu-enabled only for Thor native30) is read once at first live present, after Android loads launch settings,
+`TOTK_UNCAPPED_DISPLAY_LOCK=1` (runtime default `1`, including Duo native30) is read once at first live present, after Android loads launch settings,
 and logged as `[totk-display-lock]` (never from the pre-settings NVN constructor). It adjusts only the Android own-clock
 producer with fixed slots (`1`), or auto40 while observed120Hz slots are active; queued slot durations stay unchanged.
 After trusted Choreographer/present-fence calibration, use `n=max(1,round(target/refresh))` only if
 `abs(target-n*refresh)<=3%*(n*refresh)`; otherwise keep the requested period and log `not locked: target ...`.
 This admits fractional-rate30fps/60Hz and40fps/120Hz, but never changes40fps on60/90Hz into another frame rate.
-For admitted clocks use `n*refresh-max(0.3%,0.1ms)`; the margin gains one60Hz refresh in about167 frames at30fps.
+For admitted clocks start at `n*refresh-max(0.3%,0.1ms)`; the minimum lead gains one60Hz refresh in about167 frames at30fps.
 Warm-up, invalid clocks,
 slots0/Unlimited, deterministic/interpolated/capped modes and active cutscene floors retain their existing period.
 The producer reads one coherent atomic period/trust/epoch snapshot, without taking the display mutex or waiting.
 An in-progress publication falls back for that query; auto40 retains its two-refresh callback-freshness check.
 Period changes are logged; same-mode increases slew by at most0.1ms/second, decreases clamp immediately below the new
 slot ceiling, and refresh epochs restart calibration. Realtime game steps are untouched. Compare slot-late counts and
-fence cadence in matched restart quartets. Developer `TOTK_UNCAPPED_DISPLAY_LOCK=0` in `totk.env` overrides the menu.
+fence cadence in matched restart quartets. Developer `TOTK_UNCAPPED_DISPLAY_LOCK=0` in `totk.env` disables locking.
 
-`TOTK_UNCAPPED_DISPLAY_LOCK_MARGIN=fixed` (default) preserves the exact period values above; `adaptive` is opt-in
-and read/logged once alongside the lock. Only while locked, cumulative lock-free late-reservation/skip feedback
+`TOTK_UNCAPPED_DISPLAY_LOCK_MARGIN=adaptive` is the default; explicit `fixed` preserves the exact minimum-lead
+period values above. The effective selector and default are read/logged once alongside the lock. Only while locked, cumulative lock-free late-reservation/skip feedback
 widens lead by at most0.1ms/second, bounded to2% of the slot; after60s quiet it shrinks by0.01ms/5s.
 Every adjustment is logged as `[totk-display-margin]`; inactive/new-clock state drops old feedback debt.
 Compare fixed/adaptive slot-late totals, framework-fence cadence and game-frame tails in matched restart quartets.
@@ -4371,9 +4371,15 @@ pooled ~33 ms share **99.8083% → 99.7083%**, all primary production metrics **
 and zero interior-standing period changes. Native-clock HUD smoke passed, with the documented pre-existing
 first-open inventory-preview delay retained. Source: `.scratch/perf/display-locked-clock/thor/report.md`.
 This is finite Hateno no-regression evidence, not a performance win or input-latency/scanout guarantee.
-R4 preserves the admitted30 arithmetic but adds atomic publication; the rebuilt menu-rollout APK still needs
-its own menu/standing/HUD smoke. Duo gains no display lock because its required p99 gate did not pass.
-Elite and unknown chips retain their prior policy; 40fps display-lock qualification remains separate.
+The later Duo R4 fixed-margin lock quartet passed no-regression; the Stock fixed/adaptive margin quartet
+also passed, with late reservations **20→5 / 3→1** in its two restart pairs and no whole-slot skips.
+Late reservations are not physical scanout misses, and these sparse counts do not establish statistical significance.
+Thor's adaptive-margin quartet passed no-regression with zero scored late reservations in both modes:
+it establishes quiet decay, not improved late-event recovery.
+Sources: `.scratch/perf/display-locked-clock/duo2/report.md`,
+`.scratch/perf/adaptive-lock-margin/duo-stock/report.md`, `.scratch/perf/adaptive-lock-margin/thor/report.md`.
+The lock and automatic margin are now defaults, not device-specific menu additions.
+Elite/unknown30 and 60/Unlimited/frame generation keep their existing timing policy; this is not universal qualification.
 
 The menu's **Frame rate** choices are **30 / 40 / 60 fps / Unlimited**; no preset or device recommendation changes.
 **40 fps** is a real-game-update cap, not frame generation, and keeps measured `TOTK_REALTIME=1` game speed.
@@ -4386,8 +4392,10 @@ scripted-camera/cutscene safety enforces a separate 33.333 ms producer floor, no
 While that floor is admitted, auto slots use two observed 60 Hz or four observed 120 Hz refreshes; completion
 returns immediately to the 40 fps policy. If 120 Hz is unavailable, auto40 requests at least 60 Hz content cadence
 to avoid a 30 Hz panel-mode fallback. This changes neither ADPF's work target nor the user's Android refresh policy.
-**Qualification:** 120 Hz three-refresh pacing is fixture-tested only, not yet device-qualified.
-The Thor and Odin smokes remained at the user's 60 Hz limit; they qualify the uneven fallback, not physical 120 Hz output.
+**Qualification:** the Thor's display-lock quartet at physically verified120Hz was neutral on throughput, tails and
+three-refresh framework-fence cadence; sustained Hateno throughput remained about35.2fps, not40fps.
+Source: `.scratch/perf/display-locked-clock/thor40/report.md`. This qualifies that finite lock comparison, not
+automatic-margin recovery at40fps or all devices/scenes. Earlier60Hz smokes qualify only the uneven fallback.
 
 The 40 choice writes `TOTK_FPS60=1`, `TOTK_UNCAPPED=1`, `TOTK_UNCAPPED_HZ=40`, `TOTK_UNCAPPED_INTERVAL=1`,
 `TOTK_REALTIME=1`, `TOTK_FRAME_LAG=0`, `TOTK_FPS_AUTO=0`, `TOTK_PACE=0`, `TOTK_PRESENT_SLOTS=auto`,

@@ -3368,8 +3368,8 @@ static void present_cfg(const win_t *o) {
             if (!u || strcmp(u, "1") || !hz || strcmp(hz, "40"))
                 g_uncapped_display_slots = VK_PRESENT_SLOTS_CONFIG_OFF;
         }
-        LOG("[totk-display-lock] TOTK_UNCAPPED_DISPLAY_LOCK=%d (default 0); producer only, trusted clock + active slots; margin=max(3000ppm,100000ns)", g_uncapped_display_lock);
-        LOG("[totk-display-margin] TOTK_UNCAPPED_DISPLAY_LOCK_MARGIN=%s (default fixed); adaptive step=100000ns/1s quiet=60s decay=10000ns/5s cap=2%% of slot",
+        LOG("[totk-display-lock] TOTK_UNCAPPED_DISPLAY_LOCK=%d (default 1); producer only, trusted clock + active slots; minimum margin=max(3000ppm,100000ns)", g_uncapped_display_lock);
+        LOG("[totk-display-margin] TOTK_UNCAPPED_DISPLAY_LOCK_MARGIN=%s (default adaptive); adaptive step=100000ns/1s quiet=60s decay=10000ns/5s cap=2%% of slot",
             g_uncapped_display_margin ? "adaptive" : "fixed");
     }
 #endif
