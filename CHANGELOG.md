@@ -22,6 +22,17 @@ Released 2026-12-03.
   60 fps frame (15 ms). Odin: 0.45 W less USB power, CPU/GPU peaks 1.6/1.75 °C lower, p95 31.0 → 28.6 ms, 40 fps
   unchanged; Thor unchanged. `TOTK_ADPF_PRODUCER_PERIOD=0` restores the old target.
 
+### Mods
+- *Game data → Mods* imports a TKMM merge or a mod's folder or zip (anything with `romfs` inside) into the app's
+  private storage, and removes it again. Details: [docs/mods.md](docs/mods.md).
+- A mods folder that has `romfs/` and no `manifest.tsv` is scanned at start, so a merge needs no manifest. The game
+  looks in `mods/v143` of the game folder, then of the app's private files, then of its shared folder.
+- IPS patches of `main` in a merge's `exefs/` are checked and applied; `subsdk` code modules are still not loaded and
+  are listed in the log.
+- Checked on an AYN Thor with a headless build of the runtime (scan, IPS and refusals against a real 1.4.3 install)
+  and with the 1.0.1 release app reading a TKMM 2.1.6 merge through a manifest. Host tests cover the import core
+  (`ModImport.java`); the menu rows and the picker flow have not been run on a device.
+
 ### Developer tools
 - Add default-off `TOTK_PRESENT_SLACK_STATS=1` timing diagnostics for ordinary Android hardware-buffer presentation.
   Summarize time remaining before presentation deadlines every 300 updates, including why a deadline was unavailable.
