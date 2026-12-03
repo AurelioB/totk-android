@@ -8,7 +8,7 @@ _Noreturn void runtime_fail(const char *message) {
 static ModPlan selected;
 ModPlan *runtime_mods_plan(void) {
     static int ready;
-    if(!ready){ready=1;ModError error={0};if(mods_plan_read(getenv("TOTK_MODS_PLAN"),1,host_sha256_hex,&selected,&error))runtime_mods_fail(&error);}
+    if(!ready){ready=1;ModError error={0};if(mods_plan_read(getenv("TOTK_MODS_PLAN"),1,host_sha256_fd_hex,&selected,&error))runtime_mods_fail(&error);}
     return &selected;
 }
 uint64_t runtime_output_res_extra_bytes(void){return 0;}

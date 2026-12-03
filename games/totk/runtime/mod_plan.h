@@ -5,13 +5,13 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/stat.h>
-#include <sys/mman.h>
 #include <unistd.h>
 #define MOD_PLAN_MAX (1u<<20)
 #define MOD_PLAN_ROOTS 1024u
 #define MOD_PLAN_ITEMS 16384u /* the 1 MiB text bound admits fewer valid records */
 #define MOD_PLAN_FILES 200000u
 typedef void (*ModDigest)(const void *,size_t,char out[65]);
+typedef int (*ModFileDigest)(int,size_t,char out[65]);
 typedef struct {const char *code,*mod_id,*file,*owner,*message;uint64_t offset,length;} ModError;
 typedef struct {
     int patch,fd;char *id,*path,*digest,*format,*build;
@@ -75,10 +75,9 @@ static inline int mods_read_fd(int fd,size_t max,uint8_t **bytes,size_t *size) {
     if(fstat(fd,&after)||!mods_stat_equal(&before,&after)){free(b);return -1;}
     b[n]=0;*bytes=b;*size=n;return 0;
 }
-static inline int mods_hash_fd(int fd,const char *expected,size_t max,ModDigest digest) {
+static inline int mods_hash_fd(int fd,const char *expected,size_t max,ModFileDigest digest) {
     struct stat st,after;if(fstat(fd,&st)||!S_ISREG(st.st_mode)||st.st_size<0||(uint64_t)st.st_size>max)return 0;
-    size_t n=(size_t)st.st_size;void *p=n?mmap(NULL,n,PROT_READ,MAP_PRIVATE,fd,0):NULL;if(n&&p==MAP_FAILED)return 0;
-    char hex[65];digest(p,n,hex);if(n)munmap(p,n);
+    char hex[65];if(digest(fd,(size_t)st.st_size,hex))return 0;
     return !strcmp(hex,expected)&&!fstat(fd,&after)&&mods_stat_equal(&st,&after);
 }
 static inline void mods_plan_free(ModPlan *p) {
@@ -88,7 +87,7 @@ static inline void mods_plan_free(ModPlan *p) {
 static inline unsigned mods_fields(char *s,char **fields,unsigned cap) {
     unsigned n=0;for(;;){if(n==cap)return cap+1;fields[n++]=s;char *p=strchr(s,'\t');if(!p)return n;*p=0;s=p+1;}
 }
-static inline const char *mods_plan_read(const char *path,int missing_ok,ModDigest hash,ModPlan *p,ModError *e) {
+static inline const char *mods_plan_read(const char *path,int missing_ok,ModFileDigest hash,ModPlan *p,ModError *e) {
     memset(p,0,sizeof *p);p->rootfd=-1;
     if(!path||!*path)return NULL;
     int fd=open(path,O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);

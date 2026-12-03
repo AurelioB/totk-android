@@ -283,7 +283,7 @@ static void overlay_load(const char *dir,int required) {
  if(!m&&required){fprintf(stderr,"[totk] RomFS overlay: %s missing; build it with scripts/make_output_res_overlay.py <w>x<h>\n",path);runtime_fail("true-2K HeapDef overlay missing (make romfs-patches-out OUTPUT_RES=<w>x<h>)");}
  if(!m){fprintf(stderr,"[totk] RomFS overlay: none (%s)\n",path);return;}
  struct stat manifest_before={0};
- if(overlay_managed&&(!mods_hash_fd(fileno(m),overlay_managed->digest,1u<<30,host_sha256_hex)||fstat(fileno(m),&manifest_before))){
+ if(overlay_managed&&(!mods_hash_fd(fileno(m),overlay_managed->digest,1u<<30,host_sha256_fd_hex)||fstat(fileno(m),&manifest_before))){
   ModError error;mods_error(&error,"manifest_digest",overlay_managed,"selected manifest changed before verification");runtime_mods_fail(&error);
  }
  const char *proof_dir=getenv("TOTK_ROMFS_PROOF_DIR"),*verify=getenv("TOTK_ROMFS_VERIFY");
@@ -305,7 +305,7 @@ static void overlay_load(const char *dir,int required) {
  }
  size_t first=noverlay;
  uint64_t hashed=overlay_walk(m,dir,reuse?OVERLAY_REUSE:OVERLAY_VERIFY,cache?&identity:NULL);
- if(overlay_managed){struct stat after;if(fstat(fileno(m),&after)||!mods_stat_equal(&manifest_before,&after)||!mods_hash_fd(fileno(m),overlay_managed->digest,1u<<30,host_sha256_hex)){
+ if(overlay_managed){struct stat after;if(fstat(fileno(m),&after)||!mods_stat_equal(&manifest_before,&after)||!mods_hash_fd(fileno(m),overlay_managed->digest,1u<<30,host_sha256_fd_hex)){
   ModError error;mods_error(&error,"manifest_digest",overlay_managed,"selected manifest changed during verification");runtime_mods_fail(&error);
  }}
  fclose(m);

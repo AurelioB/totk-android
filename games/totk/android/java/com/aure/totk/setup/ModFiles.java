@@ -108,8 +108,9 @@ final class ModFiles {
         }
     }
     static Map<String, Object> read(File file) throws IOException { return object(parse(text(file, JSON_LIMIT))); }
-    static Object parse(String text) throws IOException {
-        if (text.length() > JSON_LIMIT) throw new Invalid("metadata", "JSON exceeds 1 MiB");
+    static Object parse(String text) throws IOException { return parse(text, JSON_LIMIT); }
+    static Object parse(String text, int limit) throws IOException {
+        if (text.length() > limit) throw new Invalid("metadata", "JSON exceeds " + limit + " characters");
         int depth = 0; boolean quoted = false, escape = false;
         for (int i = 0; i < text.length(); i++) { char c = text.charAt(i); if (quoted) { if (escape) escape = false; else if (c == '\\') escape = true; else if (c == '"') quoted = false; }
             else if (c == '"') quoted = true; else if ((c == '{' || c == '[') && ++depth > 24) throw new Invalid("metadata", "JSON nesting exceeds 24"); else if (c == '}' || c == ']') depth--; }

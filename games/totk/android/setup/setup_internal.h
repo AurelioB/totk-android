@@ -19,6 +19,7 @@ void sha256_update(Sha256 *, const void *, size_t);
 void sha256_final(Sha256 *, uint8_t out[32]);
 void sha256_hex(const uint8_t d[32], char out[65]);
 void sha256_buf_hex(const void *, size_t, char out[65]);
+int sha256_fd_hex(int fd, size_t n, char out[65]);
 
 /* ---- AES-128 (aes.c): only what the NCA header / ticket / key-area checks need ---- */
 typedef struct { uint32_t rk[44]; } Aes128;

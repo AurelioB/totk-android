@@ -62,14 +62,13 @@ int main(int argc,char **argv){
 #include <stdlib.h>
 #include <string.h>
 #include "host_os.h"
-void host_sha256(const void *p,size_t n,unsigned char out[32]){Sha256 s;sha256_init(&s);sha256_update(&s,p,n);sha256_final(&s,out);}
 static uint8_t image[0x7000];
 _Noreturn void runtime_fail(const char *message){(void)message;unsigned changed=0;for(size_t i=0;i<sizeof image;i++)changed+=image[i]!=0;printf("changed=%u\n",changed);exit(3);}
 #include "mod_runtime_apply.h"
 int main(int argc,char **argv){if(argc!=2)return 2;Module m={.name="main",.digest=TOTK_PIN_ANDROID_REWRITTEN_SHA256_MAIN,.file_size=0x6000,.size=sizeof image,.text_end=0x1000,.base=image};runtime_mods_apply(&m,argv[1]);printf("text=%02x data=%02x\n",image[0x100],image[0x3200]);return 0;}
 ''')
         cls.apply = cls.work/'apply'
-        subprocess.run([*common,'-I',str(GAME/'runtime'),str(cls.work/'apply.c'),str(SETUP/'sha256.c'),str(GAME/'runtime/game_data.c'),'-o',str(cls.apply)],check=True)
+        subprocess.run([*common,'-I',str(GAME/'runtime'),str(cls.work/'apply.c'),str(SETUP/'sha256.c'),str(GAME/'runtime/game_data.c'),str(GAME/'android/gfx/host_test_support.c'),'-o',str(cls.apply)],check=True)
         cls.pin_data = pins
         cls.overlay = cls.work/'overlay'
         subprocess.run(['cc','-std=gnu11','-D_GNU_SOURCE','-ffunction-sections','-fdata-sections',
@@ -78,6 +77,33 @@ int main(int argc,char **argv){if(argc!=2)return 2;Module m={.name="main",.diges
                         '-I',str(GAME/'third_party/d2r_gfx/gfx/nvn/include'),'-Wl,--gc-sections',
                         str(ROOT/'tests/test_romfs_overlay.c'),str(GAME/'android/gfx/host_test_support.c'),
                         '-o',str(cls.overlay)],check=True)
+        (cls.work/'truncate.c').write_text(r'''
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+static int manifest(int fd){
+ char link[64],path[4096];snprintf(link,sizeof link,"/proc/self/fd/%d",fd);ssize_t n=readlink(link,path,sizeof path-1);if(n<0)return 0;path[n]=0;
+ const char *want=getenv("MOD_TRUNCATE");return want&&!strcmp(path,want);
+}
+static void truncate_manifest(int fd){
+ char link[64];snprintf(link,sizeof link,"/proc/self/fd/%d",fd);int writer=open(link,O_WRONLY);if(writer<0||ftruncate(writer,0))_exit(91);close(writer);
+}
+ssize_t pread(int fd,void *p,size_t n,off_t at){
+ ssize_t (*real)(int,void *,size_t,off_t)=dlsym(RTLD_NEXT,"pread");ssize_t got=real(fd,p,n,at);
+ if(got>0&&manifest(fd)){if(n>65536)_exit(92);truncate_manifest(fd);}return got;
+}
+void *mmap(void *p,size_t n,int prot,int flags,int fd,off_t at){
+ void *(*real)(void *,size_t,int,int,int,off_t)=dlsym(RTLD_NEXT,"mmap");void *out=real(p,n,prot,flags,fd,at);
+ if(out!=MAP_FAILED&&manifest(fd))truncate_manifest(fd);return out;
+}
+''')
+        cls.truncate=cls.work/'truncate.so'
+        subprocess.run(['cc','-shared','-fPIC',str(cls.work/'truncate.c'),'-ldl','-o',str(cls.truncate)],check=True)
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -183,6 +209,51 @@ int main(int argc,char **argv){if(argc!=2)return 2;Module m={.name="main",.diges
         self.assertEqual(result['romfsWinners'],[{'path':'original','winner':'alpha','shadowed':['beta']}])
         base=self.game/'extracted/v143/romfs/romfs.bin';base.write_bytes(b'broken')
         self.assertFalse(self.request('preflight',plan=str(self.plan([a,b])))['ok'])
+
+    def test_large_valid_diagnostics_are_bounded_without_losing_counts(self):
+        # 500 supported paths already exceed the metadata parser's 1 MiB cap.
+        prefix='/'.join(['x'*210]*10)
+        records=[]
+        for ident in ('alpha','beta'):
+            root=self.mods/ident/'base/romfs';directory=root/prefix;directory.mkdir(parents=True)
+            rows=[]
+            for i in range(500):
+                name=f'{prefix}/{i:03d}';(root/name).write_bytes(b'x')
+                rows.append(f'{name}\t1\t{hashlib.sha256(b"x").hexdigest()}\t-\n')
+            manifest=''.join(rows).encode();(root/'manifest.tsv').write_bytes(manifest)
+            records.append(f'romfs\t{ident}\t{ident}/base/romfs\t{hashlib.sha256(manifest).hexdigest()}\n')
+        result=self.request('preflight',plan=str(self.plan(records)))
+        self.assertTrue(result['ok'],result.get('errors'))
+        size=len(json.dumps(result,separators=(',',':')).encode())
+        self.assertGreater(size,1<<20)
+        self.assertLessEqual(size,2<<20)
+        self.assertEqual(result['romfsWinnerCount'],500)
+        self.assertEqual(result['romfsWarningCount'],500)
+        self.assertEqual(len(result['romfsWinners']),500)
+        self.assertTrue(all(r['winner']=='alpha' and r['shadowed']==['beta'] for r in result['romfsWinners']))
+        self.assertLess(len(result['warnings']),result['romfsWarningCount'])
+
+    def test_manifest_truncation_mid_hash_returns_diagnostic_without_crashing(self):
+        record=self.root('alpha');manifest=self.mods/'alpha/base/romfs/manifest.tsv'
+        original=manifest.read_bytes()+b'#'+b'x'*(2*65536)+b'\n'
+        record=record.rsplit('\t',1)[0]+'\t'+hashlib.sha256(original).hexdigest()+'\n'
+        plan=self.plan([record]);req=self.game/'truncate-request.json'
+        req.write_text(json.dumps({'gameDir':str(self.game),'plan':str(plan)}))
+        env={**os.environ,'LD_PRELOAD':str(self.truncate),'MOD_TRUNCATE':str(manifest)}
+        for operation in ('preflight','runtime'):
+            with self.subTest(operation=operation):
+                manifest.write_bytes(original)
+                if operation=='preflight':
+                    run=subprocess.run([self.preflight,'preflight',req,self.pins],env=env,text=True,capture_output=True,timeout=5)
+                    self.assertEqual(run.returncode,0,run.stderr)
+                    result=json.loads(run.stdout)
+                    self.assertFalse(result['ok'])
+                    self.assertEqual(result['errors'][0]['code'],'manifest_digest')
+                else:
+                    run=subprocess.run([self.apply,self.rewritten],env={**env,'TOTK_MODS_PLAN':str(plan)},text=True,capture_output=True,timeout=5)
+                    self.assertEqual(run.returncode,3,run.stderr)
+                    self.assertEqual(run.stdout,'changed=0\n')
+                self.assertEqual(manifest.stat().st_size,0)
 
     def test_preflight_reuses_runtime_proofs_read_only_and_detects_changed_bytes(self):
         record=self.root('alpha',b'first')

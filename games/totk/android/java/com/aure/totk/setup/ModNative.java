@@ -8,7 +8,7 @@ import java.util.Map;
 final class ModNative implements ModStore.Native {
     private final android.content.Context context;
     ModNative(android.content.Context context) { this.context = context.getApplicationContext(); }
-    private static Map<String, Object> response(String json) throws IOException { return ModFiles.object(ModFiles.parse(json)); }
+    private static Map<String, Object> response(String json) throws IOException { return ModFiles.object(ModFiles.parse(json, 2 << 20)); }
     @Override public Map<String, Object> preflight(File game, File plan) throws IOException {
         try { return response(NativeSetup.modsPreflight(ModFiles.json(ModFiles.map("gameDir", game.getPath(), "plan", plan.getPath(), "privateDir", context.getFilesDir().getAbsolutePath())))); }
         catch (LinkageError unavailable) { throw new IOException("Mod validation library is unavailable", unavailable); }

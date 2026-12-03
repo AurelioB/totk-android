@@ -32,7 +32,6 @@ class ModsBootTests(unittest.TestCase):
 #include <fcntl.h>
 #include <unistd.h>
 static atomic_int presented;
-void host_sha256(const void *p,size_t n,unsigned char out[32]){Sha256 s;sha256_init(&s);sha256_update(&s,p,n);sha256_final(&s,out);}
 _Noreturn void runtime_fail(const char *s){fprintf(stderr,"%s\n",s);exit(2);}
 static void log_mirror_start(void){}
 ''' + observer + watch + refusal + r'''
@@ -55,7 +54,7 @@ int main(int argc,char **argv){
  mods_boot_stop();FILE *f=fopen(path,"r");assert(f);char text[128]={0};assert(fread(text,1,sizeof text-1,f)==75);fclose(f);fputs(text,stdout);return 0;
 }''')
         cls.exe=d/'probe'
-        subprocess.run(['cc','-std=gnu11','-D_GNU_SOURCE','-Wall','-Wextra','-Werror','-O1','-I',str(GAME/'runtime'),'-I',str(GAME/'android/setup'),str(d/'probe.c'),str(GAME/'runtime/game_data.c'),str(GAME/'android/setup/sha256.c'),'-pthread','-o',str(cls.exe)],check=True)
+        subprocess.run(['cc','-std=gnu11','-D_GNU_SOURCE','-Wall','-Wextra','-Werror','-O1','-I',str(GAME/'runtime'),'-I',str(GAME/'android/setup'),str(d/'probe.c'),str(GAME/'runtime/game_data.c'),str(GAME/'android/setup/sha256.c'),str(GAME/'android/gfx/host_test_support.c'),'-pthread','-o',str(cls.exe)],check=True)
 
     def run_case(self,mode,records=True,bad=False):
         with tempfile.TemporaryDirectory() as td:

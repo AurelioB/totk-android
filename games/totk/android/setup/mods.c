@@ -102,7 +102,7 @@ static const char *roots_check(SetupCtx *c,ModPlan *p,ModBase *base,const char *
         Sha256 identity=base_identity;
         int fd=mods_openat(it->fd,"manifest.tsv",0);FILE *f=fd<0?NULL:fdopen(fd,"r");if(!f){if(fd>=0)close(fd);return mods_error(e,"manifest_io",it,"cannot open selected manifest");}
         struct stat manifest_before;
-        if(!mods_hash_fd(fileno(f),it->digest,1u<<30,sha256_buf_hex)||fstat(fileno(f),&manifest_before)){fclose(f);return mods_error(e,"manifest_digest",it,"selected manifest changed before verification");}
+        if(!mods_hash_fd(fileno(f),it->digest,1u<<30,sha256_fd_hex)||fstat(fileno(f),&manifest_before)){fclose(f);return mods_error(e,"manifest_digest",it,"selected manifest changed before verification");}
         char line[8192];const char *why=NULL,*current=NULL;
         while(fgets(line,sizeof line,f)) {
             if(line[0]=='#'||line[0]=='\n')continue;
@@ -130,7 +130,7 @@ static const char *roots_check(SetupCtx *c,ModPlan *p,ModBase *base,const char *
             if(known&&!reuse){BaseEntry original=base_entry(base,i);if(range_hash(c,&base->image,original.offset,original.size,row.original)){why="original RomFS bytes do not match manifest";break;}}
         }
         if(ferror(f)&&!why)why="cannot read complete manifest";
-        if(!why){struct stat after;if(fstat(fileno(f),&after)||!mods_stat_equal(&manifest_before,&after)||!mods_hash_fd(fileno(f),it->digest,1u<<30,sha256_buf_hex))why="selected manifest changed during verification";}
+        if(!why){struct stat after;if(fstat(fileno(f),&after)||!mods_stat_equal(&manifest_before,&after)||!mods_hash_fd(fileno(f),it->digest,1u<<30,sha256_fd_hex))why="selected manifest changed during verification";}
         if(!why){
             uint8_t digest[32],before[32],after[32];sha256_final(&identity,digest);sha256_final(&base_identity,before);
             Sha256 fresh;if(root_identity_begin(c,base,&fresh))why="base image changed during preflight";
@@ -151,7 +151,7 @@ char *setup_mods_preflight_json(const char *text,size_t len,const SetupPins *pin
     if(j){
         const char *path=json_str(j,"plan");
         if(!path||path[0]!='/')mods_error(&e,"request",NULL,"request needs an absolute candidate plan");
-        else if(!mods_plan_read(path,0,sha256_buf_hex,&plan,&e)){
+        else if(!mods_plan_read(path,0,sha256_fd_hex,&plan,&e)){
             char sp[SETUP_PATH];st_path(sp,sizeof sp,"%s/rewritten/v143/" MOD_SAFETY_NAME,game);
             const char *why=mods_load_safety(sp,TOTK_PIN_ANDROID_MOD_SAFETY_SHA256,c.pins.rewritten[0],sha256_buf_hex,&safety);state=why?why:"ok";
             if(plan.npatch&&why)mods_error(&e,!strcmp(why,"missing")?"safety_missing":"safety_stale",NULL,"prepare exact main safety metadata before enabling code patches");
@@ -160,13 +160,36 @@ char *setup_mods_preflight_json(const char *text,size_t len,const SetupPins *pin
         }
     }
     Buf out={0};buf_printf(&out,"{\"ok\":%s,\"errors\":[",e.code?"false":"true");if(e.code)error_json(&out,&e);buf_puts(&out,"],\"warnings\":[");
-    size_t winner_count=0,shown=0,warnings=0;
-    if(!e.code)for(size_t i=0;i<nchoices;){size_t end=i+1;while(end<nchoices&&!strcmp(choices[i].path,choices[end].path))end++;if(end>i+1&&warnings<500){if(warnings++)buf_puts(&out,",");ModError w={.code="romfs_shadowed",.mod_id=choices[i].owner,.file=choices[i].path,.owner=choices[i].owner,.message="first selected root wins this whole-file replacement"};error_json(&out,&w);}i=end;}
-    buf_puts(&out,"],\"romfsWinners\":[");
-    if(!e.code)for(size_t i=0;i<nchoices;){size_t end=i+1;while(end<nchoices&&!strcmp(choices[i].path,choices[end].path))end++;winner_count++;
-        if(shown<500){if(shown++)buf_puts(&out,",");buf_puts(&out,"{\"path\":");buf_jstr(&out,choices[i].path);buf_puts(&out,",\"winner\":");buf_jstr(&out,choices[i].owner);buf_puts(&out,",\"shadowed\":[");for(size_t k=i+1;k<end;k++){if(k>i+1)buf_puts(&out,",");buf_jstr(&out,choices[k].owner);}buf_puts(&out,"]}");}i=end;
+    /* Cap serialized diagnostics, not validation. Escaped paths and overlapping roots can make
+     * even 500 rows much larger than installed metadata. Leave space for the complete counts. */
+    const size_t response_limit=2u<<20;
+    size_t winner_count=0,shown=0,warnings=0,shown_warnings=0;int warnings_full=0,winners_full=0;Buf row={0};
+    if(!e.code)for(size_t i=0;i<nchoices;){
+        size_t end=i+1;while(end<nchoices&&!strcmp(choices[i].path,choices[end].path))end++;
+        if(end>i+1){
+            warnings++;
+            if(shown_warnings<500&&!warnings_full){
+                row.n=0;ModError w={.code="romfs_shadowed",.mod_id=choices[i].owner,.file=choices[i].path,.owner=choices[i].owner,.message="first selected root wins this whole-file replacement"};error_json(&row,&w);
+                if(out.n+row.n+256<=response_limit/4){if(shown_warnings++)buf_puts(&out,",");buf_add(&out,row.p,row.n);}
+                else warnings_full=1;
+            }
+        }
+        i=end;
     }
-    buf_printf(&out,"],\"romfsWinnerCount\":%zu,\"romfsReusedRoots\":%zu,\"safety\":",winner_count,reused);buf_jstr(&out,state);buf_puts(&out,"}");
+    buf_puts(&out,"],\"romfsWinners\":[");
+    if(!e.code)for(size_t i=0;i<nchoices;){
+        size_t end=i+1;while(end<nchoices&&!strcmp(choices[i].path,choices[end].path))end++;winner_count++;
+        if(shown<500&&!winners_full){
+            row.n=0;buf_puts(&row,"{\"path\":");buf_jstr(&row,choices[i].path);buf_puts(&row,",\"winner\":");buf_jstr(&row,choices[i].owner);buf_puts(&row,",\"shadowed\":[");
+            for(size_t k=i+1;k<end;k++){if(k>i+1)buf_puts(&row,",");buf_jstr(&row,choices[k].owner);}buf_puts(&row,"]}");
+            if(out.n+row.n+256<=response_limit){if(shown++)buf_puts(&out,",");buf_add(&out,row.p,row.n);}
+            else winners_full=1;
+        }
+        i=end;
+    }
+    if(row.oom)out.oom=1;
+    buf_free(&row);
+    buf_printf(&out,"],\"romfsWinnerCount\":%zu,\"romfsWarningCount\":%zu,\"romfsReusedRoots\":%zu,\"safety\":",winner_count,warnings,reused);buf_jstr(&out,state);buf_puts(&out,"}");
     for(size_t i=0;i<nchoices;i++)free((char *)choices[i].path);
     free(choices);free(records);mods_safety_free(&safety);mods_plan_free(&plan);base_close(&base);if(j){json_free(j);free(j);}return finish(&out);
 }

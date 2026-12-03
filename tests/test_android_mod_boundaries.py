@@ -56,7 +56,7 @@ class InstallState {static File gameDir(Context c){return c.game;}boolean done(S
 class Strings {static final String MODS_SAFETY_INPUTS_HINT="original picks",MODS_SAFETY_PREPARING="safety";}
 class NativeSetup {
  static {ModBoundaryProbe.initialized=true;}interface Listener {void onProgress(String s,long a,long b,String d);}static void cancel(){ModBoundaryProbe.cancelCalls++;}
- static String modsPreflight(String s){throw new AssertionError("unexpected preflight");}static String modsInspectPatch(String s){throw new AssertionError("unexpected inspect");}
+ static String modsPreflight(String s){return ModBoundaryProbe.diagnostic;}static String modsInspectPatch(String s){throw new AssertionError("unexpected inspect");}
  static String modsPrepareSafety(String s,Listener listener){
   ModBoundaryProbe.nativeCalls++;try {
    Map<String,Object> request=ModFiles.object(ModFiles.parse(s));ModBoundaryProbe.require(!request.containsKey("stages")&&!request.containsKey("fonts")&&!request.containsKey("shaderList"),"ordinary setup work requested");
@@ -71,9 +71,19 @@ PROBE = r'''package com.aure.totk.setup;
 import android.content.*;import android.net.Uri;import java.io.*;import java.nio.file.*;import java.util.*;
 public class ModBoundaryProbe {
  static boolean initialized,refuse,linkage;static int nativeCalls,cancelCalls;static final List<Integer> borrowed=new ArrayList<>();
+ static String diagnostic;
  static void require(boolean yes,String why){if(!yes)throw new AssertionError(why);}
  public static void main(String[] args)throws Exception {
   File game=new File(args[1]);game.mkdirs();Context context=new Context(game);File source=new File(game,"source");Files.writeString(source.toPath(),"original");String mode=args[0];
+  if(mode.equals("large-diagnostic")){
+    List<Object> winners=new ArrayList<>();for(int i=0;i<500;i++)winners.add(ModFiles.map("path","p".repeat(2200)+i,"winner","alpha","shadowed",List.of("beta")));
+    diagnostic=ModFiles.json(ModFiles.map("ok",true,"errors",List.of(),"warnings",List.of(),"romfsWinners",winners,"romfsWinnerCount",500L,"safety","ok"));
+    require(diagnostic.length()>ModFiles.JSON_LIMIT,"fixture did not exceed metadata size");
+    Map<String,Object> result=new ModNative(context).preflight(game,new File(game,"active.txt"));
+    require(Boolean.TRUE.equals(result.get("ok"))&&ModFiles.number(result,"romfsWinnerCount")==500&&ModFiles.list(result.get("romfsWinners")).equals(winners),"valid native result lost counts/details");
+    try{ModFiles.parse(diagnostic);throw new AssertionError("metadata limit changed");}catch(ModFiles.Invalid expected){}
+    return;
+  }
   if(mode.startsWith("provider")) {
    context.resolver.rows.put("doc:root",Collections.singletonList(new String[]{"root","romfs","dir"}));
    context.resolver.rows.put("children:root",Collections.singletonList(new String[]{mode.equals("provider-cycle")?"root":"file",mode.equals("provider-name")?"../escape":"payload",mode.equals("provider-cycle")?"dir":"file"}));
@@ -119,7 +129,7 @@ class ModBoundaryTests(unittest.TestCase):
                         *map(str, (JAVA / p for p in ('Inputs.java', 'ModNative.java', 'ModDocuments.java', 'ModLocal.java', 'ModImport.java', 'ModFiles.java', 'ModStore.java', 'ModPackage.java', 'ModBaseImage.java', 'ModLaunch.java', 'SaveManager.java', 'Settings.java', 'GameLock.java')))], check=True, text=True, timeout=30)
 
     def test_safety_borrowing_and_provider_security(self):
-        for mode in ('exefs', 'containers', 'missing', 'revoked', 'cancel-before', 'cancel-input', 'cancel-native', 'refused', 'linkage', 'provider', 'provider-cycle', 'provider-name', 'provider-incomplete'):
+        for mode in ('large-diagnostic', 'exefs', 'containers', 'missing', 'revoked', 'cancel-before', 'cancel-input', 'cancel-native', 'refused', 'linkage', 'provider', 'provider-cycle', 'provider-name', 'provider-incomplete'):
             with self.subTest(mode=mode):
                 result = subprocess.run(['java', *JAVA_FLAGS, '-cp', str(self.classes), 'com.aure.totk.setup.ModBoundaryProbe', mode, tempfile.mkdtemp(dir=self.work)], capture_output=True, text=True, timeout=10)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
