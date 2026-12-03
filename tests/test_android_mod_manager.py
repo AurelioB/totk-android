@@ -22,10 +22,18 @@ class Inputs { static class Item {String name; Item(String n){name=n;}} static I
 class Strings { static final String MODS_NEXT="Next start",MODS_CANCELLED="Cancelled",MODS_SAFETY_PREPARING="Preparing safety"; }
 class ModNative extends ModStoreProbe.Api { ModNative(Object... context) {} }
 class ModDocuments {
- static boolean fail,block; static CountDownLatch entered=new CountDownLatch(1),release=new CountDownLatch(1);
+ static boolean fail,block,zip; static CountDownLatch entered=new CountDownLatch(1),release=new CountDownLatch(1);
  static String[][] entries={{"romfs/new","new"}};
  static String name(Object r,Uri u,boolean tree){return u.name;}
  static void stage(Context c,Uri u,boolean tree,ModImport.Session s)throws IOException {
+   if(zip){
+     java.nio.channels.Pipe pipe=java.nio.channels.Pipe.open();
+     try(OutputStream writer=java.nio.channels.Channels.newOutputStream(pipe.sink())){
+       InputStream input=java.nio.channels.Channels.newInputStream(pipe.source());
+       ModImport.addZip(s,new FilterInputStream(input){public int read(byte[] b,int off,int len)throws IOException{entered.countDown();return super.read(b,off,len);}});
+     }
+     return;
+   }
    for(String[] entry:entries)s.add(entry[0],new ByteArrayInputStream(entry[1].getBytes()));
    if(fail)throw new IOException("provider permission revoked");
    if(block){s.cancel.attach(()->release.countDown());entered.countDown();try{if(!release.await(5,TimeUnit.SECONDS))throw new IOException("cancel did not close provider");}catch(InterruptedException e){throw new IOException(e);}s.cancel.check();}
@@ -55,6 +63,10 @@ public class ModManagerProbe {
    } else if(args[0].equals("cancel")){
     ModDocuments.block=true;ModManager.importSource(c,new Uri("slow-folder"),true);require(ModDocuments.entered.await(5,TimeUnit.SECONDS),"provider did not start");ModManager.cancel();flush();
     require(!ModManager.ok&&ModManager.preview==null&&store.load().size()==1&&ModManager.message.contains("Cancelled"),"cancel committed content");
+   } else if(args[0].equals("cancel-zip")){
+    ModDocuments.zip=true;ModManager.importSource(c,new Uri("slow-zip"),false);require(ModDocuments.entered.await(5,TimeUnit.SECONDS),"ZIP magic read did not start");
+    ModManager.cancel();flush();require(!ModManager.ok&&ModManager.preview==null&&ModManager.message.contains("Cancelled"),"cancelled ZIP remained busy");
+    ModDocuments.zip=false;ModManager.load(c);flush();require(ModManager.ok&&store.load().size()==1,"next queued operation was blocked by ZIP magic");
    } else {
     if(args[0].equals("required"))ModDocuments.entries=new String[][]{{"options/g/info.json","{\"Type\":3}"},{"options/g/a/romfs/new","new"}};
     ModManager.importSource(c,new Uri("package-folder"),true);flush();require(ModManager.preview!=null&&store.load().size()==1,"discovery installed before preview");
@@ -103,7 +115,7 @@ class ModManagerTests(unittest.TestCase):
                        check=True, text=True, timeout=30)
 
     def test_worker_flows_and_refusals(self):
-        for mode in ('draft', 'provider', 'cancel', 'required', 'preflight', 'gate', 'storage', 'install'):
+        for mode in ('draft', 'provider', 'cancel', 'cancel-zip', 'required', 'preflight', 'gate', 'storage', 'install'):
             with self.subTest(mode=mode):
                 result = subprocess.run(['java', *JAVA_FLAGS, '-cp', str(self.classes), 'com.aure.totk.setup.ModManagerProbe', mode,
                                          tempfile.mkdtemp(dir=self.work)], capture_output=True, text=True, timeout=20)

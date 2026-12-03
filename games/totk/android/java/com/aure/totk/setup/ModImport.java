@@ -149,10 +149,11 @@ final class ModImport {
         File archive = new File(session.staging, "source.zip");
         try {
             try (BufferedInputStream in = new BufferedInputStream(source); FileOutputStream out = new FileOutputStream(archive)) {
+                session.cancel.attach(source);
                 in.mark(4); byte[] magic = in.readNBytes(4); in.reset();
                 if (Arrays.equals(magic, new byte[]{'T', 'K', 'P', 'K'})) throw new ModFiles.Invalid("tkcl", "Native changelogs are not full files. Export full-file output or obtain a source folder/ZIP.");
                 if (magic.length != 4 || magic[0] != 'P' || magic[1] != 'K' || magic[2] != 3 && magic[2] != 5 || magic[3] != 4 && magic[3] != 6) throw new ModFiles.Invalid("bad_zip", "Not a ZIP archive");
-                session.cancel.attach(in); long size = 0;
+                long size = 0;
                 for (int n; (n = in.read(session.buffer)) != -1;) { session.cancel.check(); size += n; if (size > MAX_BYTES) throw new ModFiles.Invalid("too_big", "Archive exceeds 64 GiB"); session.space(); out.write(session.buffer, 0, n); session.progress.update("Reading archive", size, 0, session.source); }
             } finally { session.cancel.attach(null); }
             checkDirectory(archive, session.cancel);
