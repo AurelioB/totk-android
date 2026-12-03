@@ -9,7 +9,7 @@ from mod_local_host import sources as local_sources, JAVA_FLAGS
 ROOT = Path(__file__).resolve().parents[1]
 JAVA = ROOT / 'games/totk/android/java/com/aure/totk/setup'
 PROBE = r'''package com.aure.totk.setup;
-import java.io.*; import java.nio.file.*; import java.nio.*; import java.util.*;
+import java.io.*; import java.nio.file.*; import java.nio.*; import java.util.*; import java.util.concurrent.*;
 public class ModStoreProbe {
  static void require(boolean yes, String why) { if (!yes) throw new AssertionError(why); }
  static class Api implements ModStore.Native {
@@ -139,7 +139,7 @@ public class ModStoreProbe {
     }
     case "launch": {
       install(store,"launch"); File files=new File(game,"private"); files.mkdirs(); int[] starts={0};
-      ModLaunch.start(files,store,false,new ModFiles.Cancel(),progress,()->{},1,42,()-> {
+      ModLaunch.start(files,store,false,new ModFiles.Cancel(),progress,()->{},1,42,Runnable::run,()-> {
         require(new File(store.root,"active.txt").isFile(),"start raced publication");
         require(new File(files,"mods-boot-in-progress").isFile(),"start raced crash marker"); starts[0]++;
       });
@@ -149,11 +149,27 @@ public class ModStoreProbe {
       Files.writeString(new File(files,"mods-boot-ok").toPath(),"TOTKMODS1\t"+revision+"\n"); require(!ModLaunch.interrupted(files),"ready signal ignored");
       require(!ModLaunch.pending(files,store,store.load()),"launched revision still pending");
       api.accept=false;
-      try { ModLaunch.start(files,store,false,new ModFiles.Cancel(),progress,()->{},2,42,()->starts[0]++); throw new AssertionError("failed preflight launched"); } catch(ModFiles.Invalid expected) {}
+      try { ModLaunch.start(files,store,false,new ModFiles.Cancel(),progress,()->{},2,42,Runnable::run,()->starts[0]++); throw new AssertionError("failed preflight launched"); } catch(ModFiles.Invalid expected) {}
       require(starts[0]==1,"stale plan started");
       try { ModLaunch.locked(files,()-> { throw new IOException("pending start"); },()-> { throw new AssertionError("locked mutation ran"); }); throw new AssertionError("gate ignored"); } catch(IOException expected) {}
-      api.accept=true; ModLaunch.start(files,store,true,new ModFiles.Cancel(),progress,()->{},3,42,()->starts[0]++);
+      api.accept=true; ModLaunch.start(files,store,true,new ModFiles.Cancel(),progress,()->{},3,42,Runnable::run,()->starts[0]++);
       require(starts[0]==2&&!new File(files,"mods-boot-in-progress").exists()&&store.load().get(0).enabled(),"vanilla changed persistent selection");
+      break;
+    }
+    case "launch-main-check": {
+      install(store,"launch");File files=new File(game,"private");files.mkdirs();
+      ExecutorService main=Executors.newSingleThreadExecutor(),worker=Executors.newSingleThreadExecutor();
+      try {
+        CountDownLatch checked=new CountDownLatch(1);int[] starts={0};
+        Executor handoff=task->{
+          main.execute(()->{require(GameLock.check(files,false).free(),"refresh saw a premature launch marker");checked.countDown();});
+          main.execute(task);
+        };
+        Future<?> launch=worker.submit(()->{try {ModLaunch.start(files,store,false,new ModFiles.Cancel(),progress,()->{},1,42,handoff,()->{
+          require(checked.getCount()==0,"launch bypassed preceding main refresh");starts[0]++;
+        });}catch(IOException error){throw new UncheckedIOException(error);}});
+        launch.get(5,TimeUnit.SECONDS);require(starts[0]==1,"main-thread check blocked launch");
+      }finally{worker.shutdownNow();main.shutdownNow();}
       break;
     }
     case "preflight": {
@@ -231,7 +247,7 @@ class ModStoreTests(unittest.TestCase):
                        check=True, text=True, timeout=30)
 
     def test_catalog_options_recovery_and_launch(self):
-        for mode in ('catalog', 'journal', 'options', 'priority', 'refusals', 'variants', 'common-variants', 'declaration-edges', 'split-seam', 'multi-journal', 'migration-rollback', 'cleanup-pending', 'preflight', 'safety', 'quarantine', 'migration', 'replace', 'launch'):
+        for mode in ('catalog', 'journal', 'options', 'priority', 'refusals', 'variants', 'common-variants', 'declaration-edges', 'split-seam', 'multi-journal', 'migration-rollback', 'cleanup-pending', 'preflight', 'safety', 'quarantine', 'migration', 'replace', 'launch', 'launch-main-check'):
             with self.subTest(mode=mode):
                 case = tempfile.mkdtemp(dir=self.work)
                 result = subprocess.run(['java', *JAVA_FLAGS, '-cp', str(self.classes), 'com.aure.totk.setup.ModStoreProbe', mode, case],

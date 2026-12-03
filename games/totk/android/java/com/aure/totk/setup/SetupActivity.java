@@ -901,13 +901,8 @@ public final class SetupActivity extends Activity implements SetupService.Listen
                     if (!state.free()) throw new IOException(state.reason);
                 };
                 ModLaunch.start(getFilesDir(), store, vanilla, new ModFiles.Cancel(), (p, b, n, d) -> {}, gate,
-                        System.currentTimeMillis(), android.os.Process.myPid(), () -> {
-                            java.util.concurrent.FutureTask<Void> start = new java.util.concurrent.FutureTask<>(() -> { GameLaunch.start(this, vanilla); return null; });
-                            main.post(start);
-                            try { start.get(); }
-                            catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); throw new IllegalStateException(interrupted); }
-                            catch (java.util.concurrent.ExecutionException failedStart) { throw new IllegalStateException(failedStart.getCause()); }
-                        });
+                        System.currentTimeMillis(), android.os.Process.myPid(), task -> main.post(task),
+                        () -> GameLaunch.start(this, vanilla));
             } catch (IOException | RuntimeException failure) { error = failure.getMessage(); }
             String failedMods = error;
             main.post(() -> {

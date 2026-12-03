@@ -22,7 +22,7 @@ final class ModLaunch {
         gate.check();
         try (GameLock.Hold held = GameLock.hold(files)) { held.requireFree(); gate.check(); return work.run(); }
     }
-    static void start(File files, ModStore store, boolean vanilla, ModFiles.Cancel cancel, ModFiles.Progress progress, Gate gate, long time, int pid, Runnable start) throws IOException {
+    static void start(File files, ModStore store, boolean vanilla, ModFiles.Cancel cancel, ModFiles.Progress progress, Gate gate, long time, int pid, Executor main, Runnable start) throws IOException {
         locked(files, gate, () -> {
             String revision = store.publish(vanilla, cancel, progress); gate.check();
             File marker = new File(files, "mods-boot-in-progress"), ready = new File(files, "mods-boot-ok");
@@ -31,7 +31,24 @@ final class ModLaunch {
             if (!vanilla && plan.indexOf('\n') != plan.length() - 1) ModFiles.atomic(marker, plan); else Files.deleteIfExists(marker.toPath());
             File last = new File(files, "mods-last-launch"); String before = last.exists() ? ModFiles.text(last, 128) : null;
             ModFiles.atomic(last, revision + "\n");
-            try { GameLock.start(files, time, pid, start); }
+            // Keep the operation queue and game lease until Android accepts the launch, but never
+            // wait for the main thread from inside GameLock.start's mutex.
+            FutureTask<Void> handoff = new FutureTask<>(() -> { gate.check(); GameLock.start(files, time, pid, start); return null; });
+            try {
+                main.execute(handoff);
+                boolean interrupted = false;
+                try {
+                    for (;;) {
+                        try { handoff.get(); break; }
+                        catch (InterruptedException retry) { interrupted = true; }
+                    }
+                } catch (ExecutionException failed) {
+                    Throwable cause = failed.getCause();
+                    if (cause instanceof IOException) throw (IOException) cause;
+                    if (cause instanceof RuntimeException) throw (RuntimeException) cause;
+                    throw new IOException("Could not start the game", cause);
+                } finally { if (interrupted) Thread.currentThread().interrupt(); }
+            }
             catch (IOException | RuntimeException failed) {
                 Files.deleteIfExists(marker.toPath());
                 if (before == null) Files.deleteIfExists(last.toPath()); else ModFiles.atomic(last, before);
