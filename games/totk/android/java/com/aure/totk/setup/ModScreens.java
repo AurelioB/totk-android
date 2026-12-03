@@ -34,6 +34,7 @@ final class ModScreens {
     private int fileOffset;
     private List<String> fileRows = Collections.emptyList();
     private boolean fileLoading, moreFiles;
+    private long fileVersion;
     private long observed = -1;
     private ModStore.Mod draft;
     private String originalDraft = "";
@@ -412,8 +413,10 @@ final class ModScreens {
         if (moreFiles) row(body, "mods:next", Strings.MODS_NEXT_PAGE, Strings.MODS_PAGE_LIMIT, () -> { fileOffset += 100; loadFiles(); });
     }
     private void loadFiles() {
+        long version = ++fileVersion;
+        fileRows = Collections.emptyList(); moreFiles = false;
         ModStore.Mod mod = selected(); if (mod == null || fileLoading) return; fileLoading = true;
-        File version = new File(StorageLocation.gameDir(activity), "mods/v143"); int offset = fileOffset; String query = filter;
+        File directory = new File(StorageLocation.gameDir(activity), "mods/v143"); int offset = fileOffset; String query = filter;
         ModLaunch.QUEUE.execute(() -> {
             List<String> rows = new ArrayList<>(); boolean more = false; int matched = 0;
             try {
@@ -421,14 +424,14 @@ final class ModScreens {
                 List<String[]> entries = new ArrayList<>(); Set<String> paths = new HashSet<>();
                 for (Object r : ModFiles.list(mod.data.get("romfsRoots"))) {
                     String root = ModFiles.string(ModFiles.object(r), "path");
-                    try (BufferedReader in = new BufferedReader(new FileReader(ModFiles.child(version, mod.id + "/" + root + "/manifest.tsv"), StandardCharsets.UTF_8))) {
+                    try (BufferedReader in = new BufferedReader(new FileReader(ModFiles.child(directory, mod.id + "/" + root + "/manifest.tsv"), StandardCharsets.UTF_8))) {
                         for (String line; (line = ModPackage.line(in)) != null;) { if (line.startsWith("#") || line.isEmpty()) continue; String[] f = line.split("\t", -1); if (!f[0].contains(query)) continue; if (matched++ < offset) continue; if (entries.size() == 100) { more = true; break; } entries.add(new String[]{root, f[0], f[3].equals("-") ? Strings.MODS_ADDED : Strings.MODS_REPLACED}); paths.add(f[0]); }
                     }
                     if (more) break;
                 }
                 Map<String, String> winners = new HashMap<>();
                 for (ModStore.Mod owner : ModManager.catalog) if (owner.enabled()) for (String root : owner.roots()) {
-                    File manifest = ModFiles.child(version, owner.id + "/" + root + "/romfs/manifest.tsv"); if (!manifest.isFile()) continue;
+                    File manifest = ModFiles.child(directory, owner.id + "/" + root + "/romfs/manifest.tsv"); if (!manifest.isFile()) continue;
                     try (BufferedReader in = new BufferedReader(new FileReader(manifest, StandardCharsets.UTF_8))) { for (String line; (line = ModPackage.line(in)) != null;) { int tab = line.indexOf('\t'); if (line.startsWith("#") || tab < 0) continue; String path = line.substring(0, tab); if (paths.contains(path)) winners.putIfAbsent(path, owner.id + "/" + root); } }
                 }
                 for (String[] e : entries) {
@@ -438,7 +441,12 @@ final class ModScreens {
                 }
             } catch (IOException | RuntimeException error) { rows.add(error.getMessage()); }
             boolean next = more;
-            activity.runOnUiThread(() -> { fileRows = rows; moreFiles = next; fileLoading = false; if (page == Page.FILES) host.refresh(); });
+            activity.runOnUiThread(() -> {
+                fileLoading = false;
+                if (version != fileVersion || !mod.id.equals(selected)) { loadFiles(); return; }
+                fileRows = rows; moreFiles = next;
+                if (page == Page.FILES) host.refresh();
+            });
         });
     }
     boolean back() {

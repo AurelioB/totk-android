@@ -22,7 +22,7 @@ public class View {
  public boolean post(Runnable r){r.run();return true;}
 }''',
 'android/view/accessibility/AccessibilityNodeInfo.java': '''package android.view.accessibility; public class AccessibilityNodeInfo {public boolean checkable,checked;public String role;public void setClassName(CharSequence s){role=s.toString();}public void setCheckable(boolean b){checkable=b;}public void setChecked(boolean b){checked=b;}}''',
-'android/app/Activity.java': '''package android.app; import java.io.File; public class Activity {public File files;public File getFilesDir(){return files;}public void runOnUiThread(Runnable r){r.run();}public <T>T getSystemService(Class<T> c){return null;}public android.content.res.Resources getResources(){return new android.content.res.Resources();}}''',
+'android/app/Activity.java': '''package android.app; import java.io.File; public class Activity {public File files;public boolean defer;public final java.util.concurrent.BlockingQueue<Runnable> callbacks=new java.util.concurrent.LinkedBlockingQueue<>();public File getFilesDir(){return files;}public void runOnUiThread(Runnable r){if(defer)callbacks.add(r);else r.run();}public <T>T getSystemService(Class<T> c){return null;}public android.content.res.Resources getResources(){return new android.content.res.Resources();}}''',
 'android/content/res/Resources.java': '''package android.content.res; public class Resources {public android.util.DisplayMetrics getDisplayMetrics(){return new android.util.DisplayMetrics();}}''',
 'android/util/DisplayMetrics.java': '''package android.util; public class DisplayMetrics {public float density=3;}''',
 'android/content/ClipData.java': '''package android.content; public class ClipData {public static ClipData newPlainText(String a,String b){return new ClipData();}}''',
@@ -76,6 +76,8 @@ public class ModScreensProbe {
  static void click(ModScreens s,Host h,String tag){View v=find(draw(s,h),tag);require(v!=null,"missing row "+tag);v.performClick();}
  static List<String> texts(View v){List<String> s=new ArrayList<>();if(v instanceof TextView)s.add(((TextView)v).getText().toString());if(v instanceof LinearLayout)for(View c:((LinearLayout)v).children)s.addAll(texts(c));return s;}
  static int tagged(View v,String prefix){int n=v.getTag()!=null&&v.getTag().toString().startsWith(prefix)?1:0;if(v instanceof LinearLayout)for(View c:((LinearLayout)v).children)n+=tagged(c,prefix);return n;}
+ static EditText query(View v){if(v instanceof EditText)return (EditText)v;if(v instanceof LinearLayout)for(View c:((LinearLayout)v).children){EditText q=query(c);if(q!=null)return q;}return null;}
+ static void complete(Host h)throws Exception {Runnable callback=h.activity.callbacks.poll(5,java.util.concurrent.TimeUnit.SECONDS);require(callback!=null,"latest file request was not serviced");callback.run();}
  public static void main(String[] args)throws Exception {
   File game=new File(args[1]);ModStoreProbe.base(game);StorageLocation.game=game;ModStore store=new ModStore(game,new ModStoreProbe.Api());ModStore.Mod mod;
   try(ModPackage p=ModStoreProbe.pack(store,"choices",new String[][]{{"romfs/base","base"},{"options/g/info.json","{\"Type\":3}"},{"options/g/a/info.json","{\"IsDefaultSelected\":true}"},{"options/g/a/romfs/shared","A"},{"options/g/b/romfs/shared","B"}})){p.install(new ModFiles.Cancel(),ModStoreProbe.progress,false);mod=p.candidates.get(0).mod;}
@@ -94,6 +96,21 @@ public class ModScreensProbe {
     require(ModManager.snapshots.size()==1&&ModManager.snapshots.get(0).get(0).id.equals(second.id),"order draft preflight checked saved order");
     ModManager.callbacks.get(0).accept(ModFiles.map("errors",List.of(ModFiles.map("modId",mod.id,"file","order","message","draft"))));
     click(screen,h,"mods:draft:conflicts");click(screen,h,"conflict:"+mod.id+":order");draw(screen,h);screen.plus();require(h.plays==0,"owner browser lost order draft");h.choose("mods:draft:save");require(ModManager.ordered.get(0).equals(second.id),"owner browser saved wrong draft type");
+   }else if(args[0].equals("files-search")||args[0].equals("files-mod")){
+    h.activity.defer=true;java.util.concurrent.CountDownLatch entered=new java.util.concurrent.CountDownLatch(1),release=new java.util.concurrent.CountDownLatch(1);
+    ModLaunch.QUEUE.execute(()->{entered.countDown();try{release.await();}catch(InterruptedException e){Thread.currentThread().interrupt();}});
+    require(entered.await(5,java.util.concurrent.TimeUnit.SECONDS),"file queue did not pause");
+    click(screen,h,"mod:"+mod.id);click(screen,h,"mod:files:"+mod.id);
+    if(args[0].equals("files-search")){
+      Widgets.Board board=draw(screen,h);query(board).setText("base");find(board,"mods:search").performClick();
+    }else{
+      h.page=ModScreens.Page.LIST;click(screen,h,"mod:"+second.id);click(screen,h,"mod:files:"+second.id);
+    }
+    release.countDown();complete(h);
+    require(texts(draw(screen,h)).stream().noneMatch(s->s.contains("shared\n")||s.startsWith("base\n")),"stale file completion displayed");
+    complete(h);List<String> rows=texts(draw(screen,h));
+    if(args[0].equals("files-search"))require(rows.stream().anyMatch(s->s.startsWith("base\n"))&&rows.stream().noneMatch(s->s.startsWith("shared\n")),"latest search lost");
+    else require(rows.stream().anyMatch(s->s.startsWith("Pack/original\n"))&&rows.stream().noneMatch(s->s.startsWith("shared\n")||s.startsWith("base\n")),"old mod inventory won");
    }else if(args[0].equals("bounded")){
     ModStore.Mod large=mod.copy();large.groups().clear();ModFiles.object(large.data.get("chosenOptions")).clear();ModFiles.list(large.data.get("romfsRoots")).clear();large.patches().clear();large.data.put("chosenPatches",new ArrayList<>());
     List<Object> roots=ModFiles.list(large.data.get("romfsRoots"));roots.add(ModFiles.map("path","base/romfs","sha256","0".repeat(64),"files",1L,"bytes",1L));
@@ -168,7 +185,7 @@ class ModScreenTests(unittest.TestCase):
                        check=True, text=True, timeout=30)
 
     def test_controller_drafts_actions_and_accessibility(self):
-        for mode in ('order', 'order-cancel', 'order-draft', 'list-controls', 'conflicts', 'draft-conflicts', 'bounded', 'candidate-pages', 'cleanup-row', 'required', 'gate', 'cancel', 'defaults', 'back', 'discard-play', 'save-play'):
+        for mode in ('order', 'order-cancel', 'order-draft', 'list-controls', 'conflicts', 'draft-conflicts', 'files-search', 'files-mod', 'bounded', 'candidate-pages', 'cleanup-row', 'required', 'gate', 'cancel', 'defaults', 'back', 'discard-play', 'save-play'):
             with self.subTest(mode=mode):
                 p = subprocess.run(['java', *JAVA_FLAGS, '-cp', str(self.classes), 'com.aure.totk.setup.ModScreensProbe', mode,
                                     tempfile.mkdtemp(dir=self.work)], capture_output=True, text=True, timeout=15)
