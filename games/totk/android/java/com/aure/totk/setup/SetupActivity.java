@@ -85,11 +85,12 @@ public final class SetupActivity extends Activity implements SetupService.Listen
     static final String EXTRA_UPDATE_AUTH = "com.aure.totk.setup.UPDATE_AUTH";
     private static final String[] ALL_ROLES = {"romfs", "exefs", "base", "update", "keys"};
     private static final int REQ_PICK = 100, REQ_DRIVER = 900, REQ_NOTIFY = 901, REQ_EXPORT = 902, REQ_IMPORT_ZIP = 903, REQ_IMPORT_TREE = 904, REQ_MIRROR = 905,
-            REQ_DATA_FOLDER = 906, REQ_ACCESS = 907;
+            REQ_DATA_FOLDER = 906, REQ_ACCESS = 907, REQ_MODS_ZIP = 909, REQ_MODS_TREE = 910;
     private static final String[] TABS = {Settings.PERFORMANCE, Settings.PICTURE, Settings.SCREEN};
 
     private enum Screen { WELCOME, SETUP_STORAGE, ROUTE, FILES, UPDATES, UPDATE_DOWNLOAD, INSTALL, ERROR, INTERRUPTED, HOME, GRAPHICS, CONTROLS, DATA, STORAGE, ABOUT, LICENSES,
-        LICENSE_TEXT, CONFIRM_DELETE, SAVE_ERROR, SAVES, BACKUPS, SAVE_IMPORT, SAVE_CONFLICT, CHOICE }
+        LICENSE_TEXT, CONFIRM_DELETE, SAVE_ERROR, SAVES, BACKUPS, SAVE_IMPORT, SAVE_CONFLICT, CHOICE,
+        MODS, MOD_DETAIL, MOD_OPTIONS, MOD_ORDER, MOD_IMPORT_PREVIEW, MOD_IMPORT_PROGRESS, MOD_FILES, MOD_PATCHES, MOD_CONFLICTS }
 
     private final ExitNotice exitNotice = new ExitNotice();
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -109,6 +110,7 @@ public final class SetupActivity extends Activity implements SetupService.Listen
     private String note = "", licence = "";
     private String gameError;
     private boolean launchingMods, vanillaModsOnce;
+    private ModScreens modScreens;
     /** D-pad focus to restore when navigating back to a screen (by view tag). */
     private final Map<Screen, Object> focusMemory = new HashMap<>();
     private Object restoreFocus;
@@ -323,6 +325,7 @@ public final class SetupActivity extends Activity implements SetupService.Listen
         else view.setAlpha(.42f);
     }
     private boolean needGameClosed(String need, Runnable retry) {
+        if (!Strings.MODS_CHANGING.equals(need) && ModManager.pending()) { showNote(Strings.MODS_FINISH_IMPORT); return false; }
         gameState = InstallState.gameState(this);
         if (gameState.free()) return true;
         blockedNeed = need; blockedAction = retry;
@@ -722,6 +725,7 @@ public final class SetupActivity extends Activity implements SetupService.Listen
             if (!uiStarted) return;
             if (screen == Screen.INSTALL) onStatus();
             if (screen == Screen.UPDATE_DOWNLOAD) updateDownloadProgress();
+            if (modScreens != null) modScreens.poll();
             if (updater != null) updateInstallResult();
             if (cancelArmedAt != 0 && SystemClock.uptimeMillis() - cancelArmedAt > 3000) disarmCancel();
             if (SystemClock.uptimeMillis() - gameCheckedAt >= 1000) {
@@ -763,6 +767,8 @@ public final class SetupActivity extends Activity implements SetupService.Listen
         inputs = Inputs.load(this);
         UpdateReceiver.clean(this);
         settings = SettingsStore.load(this);
+        boolean resumingMods = ModManager.pending();
+        ModManager.load(this); mods();
         publishShortcut();
         InstallState install = InstallState.read(this);
         JSONObject result = SetupService.lastResult(this);
@@ -780,7 +786,8 @@ public final class SetupActivity extends Activity implements SetupService.Listen
             moveNote = moveOk ? Strings.moved(result.optString("name")) : Strings.moveFailed(result.optString("code"), StorageLocation.label(this));
             result = new JSONObject();
         }
-        if (SetupService.status.running) screen = Screen.INSTALL;
+        if (resumingMods) screen = ModManager.busy ? Screen.MOD_IMPORT_PROGRESS : Screen.MOD_IMPORT_PREVIEW;
+        else if (SetupService.status.running) screen = Screen.INSTALL;
         else if (result.has("ok") && Inputs.prefs(this).getBoolean(ArtPolicy.START_AFTER_BUILD, false)) screen = Screen.INSTALL;
         else if (moveNote != null) { history.push(install.installed() ? Screen.HOME : Screen.WELCOME); screen = Screen.DATA; }
         else if (SetupService.jobActive(this)) screen = Screen.INTERRUPTED;
@@ -848,6 +855,7 @@ public final class SetupActivity extends Activity implements SetupService.Listen
      * error"), so Home says so and offers Build shaders instead. */
     private void launchGame() { launchGame(false); }
     private void launchGame(boolean anyway) {
+        if (ModManager.pending()) { if (!ui) showUi(); showNote(Strings.MODS_FINISH_IMPORT); return; }
         if (!InstallState.read(this).seedUsable()) {
             seedRefused = true;
             if (!ui) showUi();
@@ -960,18 +968,22 @@ public final class SetupActivity extends Activity implements SetupService.Listen
     private void go(Screen next) {
         if (!closingGame) blockedAction = null;
         // Dialogs (confirmations, the import preview, the conflict choice) are never returned to with Back.
-        boolean dialog = screen == Screen.CONFIRM_DELETE || screen == Screen.CHOICE || screen == Screen.SAVE_IMPORT || screen == Screen.SAVE_CONFLICT;
+        boolean dialog = screen == Screen.CONFIRM_DELETE || screen == Screen.CHOICE || screen == Screen.SAVE_IMPORT || screen == Screen.SAVE_CONFLICT
+                || screen == Screen.MOD_IMPORT_PREVIEW || screen == Screen.MOD_IMPORT_PROGRESS;
         if (screen != null && screen != next && !dialog) {
             history.push(screen);
             View focused = getCurrentFocus();
             if (focused != null && focused.getTag() != null) focusMemory.put(screen, focused.getTag());
         }
         if (next != Screen.GRAPHICS) setupFinished = false;
-        screen = next; note = ""; noteOk = false; restoreFocus = PRIMARY;
+        screen = next; note = ""; noteOk = false;
+        restoreFocus = modScreen() ? focusMemory.getOrDefault(next, PRIMARY) : PRIMARY;
+        if (next == Screen.MODS && !ModManager.focusedId.isEmpty()) { restoreFocus = "mod:" + ModManager.focusedId; ModManager.focusedId = ""; }
         render();
     }
     private void replace(Screen next) { history.clear(); if (next != Screen.GRAPHICS) setupFinished = false; screen = next; note = ""; noteOk = false; restoreFocus = PRIMARY; render(); }
     private void back() {
+        if (modScreen() && mods().back()) return;
         if (!closingGame) blockedAction = null;
         if (updater != null && (screen == Screen.UPDATE_DOWNLOAD || screen == Screen.CHOICE)) { updater.cancel(); return; }
         if (screen == Screen.UPDATES) { if (!history.isEmpty()) history.pop(); screen = Screen.FILES; render(); return; }
@@ -1021,18 +1033,21 @@ public final class SetupActivity extends Activity implements SetupService.Listen
                 || screen == Screen.SAVES || screen == Screen.BACKUPS;
     }
     private void plus() {
+        if (modScreen()) { mods().plus(); return; }
         if (menuScreen()) startGame();
         else if (screen == Screen.FILES && installAction != null && installAction.isEnabled()) installAction.performClick();
         else if (screen == Screen.UPDATES) requestNotificationsThen(() -> startSetup(null));
         else if (screen == Screen.INSTALL && playPrompt != null && playPrompt.getVisibility() == View.VISIBLE) playNow();
     }
     private void defaults() {
+        if (screen == Screen.MOD_OPTIONS) { mods().defaults(); return; }
         if (screen == Screen.GRAPHICS) settings.defaults(tab, SettingsStore.soc());
         else if (screen == Screen.CONTROLS) settings.defaults(Settings.CONTROLS, SettingsStore.soc());
         else return;
         changed();
     }
     private void extra() {
+        if (screen == Screen.MODS) { mods().add(); return; }
         if (screen == Screen.HOME) toggleSkip();
         else if (screen == Screen.BACKUPS) { if (chosenBackup != null && !saveBusy) confirmDeleteBackup(chosenBackup); }
         else if (screen == Screen.FILES) {
@@ -1115,6 +1130,15 @@ public final class SetupActivity extends Activity implements SetupService.Listen
             case SAVE_IMPORT: importPreview(); break;
             case SAVE_CONFLICT: conflictScreen(); break;
             case CHOICE: choice(); break;
+            case MODS: modScreen(ModScreens.Page.LIST); break;
+            case MOD_DETAIL: modScreen(ModScreens.Page.DETAIL); break;
+            case MOD_OPTIONS: modScreen(ModScreens.Page.OPTIONS); break;
+            case MOD_ORDER: modScreen(ModScreens.Page.ORDER); break;
+            case MOD_IMPORT_PREVIEW: modScreen(ModScreens.Page.PREVIEW); break;
+            case MOD_IMPORT_PROGRESS: modScreen(ModScreens.Page.PROGRESS); break;
+            case MOD_FILES: modScreen(ModScreens.Page.FILES); break;
+            case MOD_PATCHES: modScreen(ModScreens.Page.PATCHES); break;
+            case MOD_CONFLICTS: modScreen(ModScreens.Page.CONFLICTS); break;
         }
         gameBanner();
         getWindow().getDecorView().setKeepScreenOn(screen == Screen.INSTALL);
@@ -1240,6 +1264,10 @@ public final class SetupActivity extends Activity implements SetupService.Listen
             why.setGravity(Gravity.CENTER_HORIZONTAL);
             ready.addView(why, Widgets.margins(Widgets.size(-1, -2), 0, 18, 0, 0));
         }
+        if (ModLaunch.interrupted(getFilesDir())) {
+            TextView interrupted = Theme.paragraph(this, Strings.MODS_INTERRUPTED, 19, Theme.AMBER);
+            ready.addView(interrupted, Widgets.margins(Widgets.size(-1, -2), 0, 18, 0, 0));
+        }
         if (!note.isEmpty()) {
             TextView why = Theme.paragraph(this, note, 19, Theme.AMBER);
             why.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -1247,10 +1275,12 @@ public final class SetupActivity extends Activity implements SetupService.Listen
         }
         board.put(ready, 440, 700, 700, Widgets.Board.WRAP, Widgets.Board.CENTER, Widgets.Board.START);
 
-        Widgets.Panel menu = panel(880, 150, 920, 740, true, 56, 50);
+        Widgets.Panel menuPanel = panel(880, 150, 920, 740, true, 56, 50);
         TextView h2 = Theme.text(this, Strings.MAIN_MENU, true, 22, Theme.TEXT3);
         h2.setLetterSpacing(.28f);
-        menu.addView(h2, Widgets.margins(Widgets.size(-1, -2), 6, 6, 0, 22));
+        menuPanel.addView(h2, Widgets.margins(Widgets.size(-1, -2), 6, 6, 0, 22));
+        ScrollView menuScroll = new ScrollView(this); LinearLayout menu = Widgets.column(this);
+        menuScroll.addView(menu); menuPanel.addView(menuScroll, new LinearLayout.LayoutParams(-1, 0, 1));
         File driver = gameFile("driver.so");
         String driverText = driver.isFile() ? Strings.DRIVER_CUSTOM_SHORT + Inputs.prefs(this).getString("driverName", "driver.so") : Strings.DRIVER_BUNDLED_SHORT;
         // six items: a little shorter than setup's welcome rows so they fit the same panel
@@ -1271,6 +1301,8 @@ public final class SetupActivity extends Activity implements SetupService.Listen
         homeItem(menu, "home:data", "data", Strings.GAME_DATA, missing ? StorageLocation.label(this) + " · " + Strings.NOT_AVAILABLE
                 : Strings.dataSummary(Strings.size(dataBytes()), SettingsStore.secondaryDisplay(this),
                         install.done("companion"), install.artOutdated(), install.done("shaders")), v -> go(Screen.DATA), 88, 8);
+        homeItem(menu, "home:mods", "data", Strings.MODS, ModManager.catalog.stream().filter(ModStore.Mod::enabled).count() + " enabled · " + Strings.MODS_NEXT, v -> mods().open(), 72, 4);
+        homeItem(menu, "home:vanilla", "play", Strings.MODS_VANILLA, Strings.MODS_VANILLA_HINT, v -> startWithoutMods(), 88, 8);
         homeItem(menu, "home:about", "about", Strings.ABOUT, Strings.ABOUT_HINT, v -> go(Screen.ABOUT), 88, 0);
         primary = start;
         // The one-time move of an install made before private storage existed: asked once per visit to the menu.
@@ -1607,11 +1639,63 @@ public final class SetupActivity extends Activity implements SetupService.Listen
         return bytes;
     }
 
+    private boolean modScreen() { return screen != null && (screen == Screen.MODS || screen.name().startsWith("MOD_")); }
+    private ModScreens mods() {
+        if (modScreens == null) modScreens = new ModScreens(new ModScreens.Host() {
+            @Override public Activity activity() { return SetupActivity.this; }
+            @Override public void page(ModScreens.Page page) {
+                Screen next;
+                switch (page) {
+                    case LIST: next = Screen.MODS; break;
+                    case DETAIL: next = Screen.MOD_DETAIL; break;
+                    case OPTIONS: next = Screen.MOD_OPTIONS; break;
+                    case ORDER: next = Screen.MOD_ORDER; break;
+                    case PREVIEW: next = Screen.MOD_IMPORT_PREVIEW; break;
+                    case PROGRESS: next = Screen.MOD_IMPORT_PROGRESS; break;
+                    case FILES: next = Screen.MOD_FILES; break;
+                    case PATCHES: next = Screen.MOD_PATCHES; break;
+                    default: next = Screen.MOD_CONFLICTS; break;
+                }
+                if (next == Screen.MODS) while (!history.isEmpty() && (history.peek() == Screen.MODS || history.peek().name().startsWith("MOD_"))) history.pop();
+                if (screen == Screen.CHOICE && !history.isEmpty() && history.peek() == next) history.pop();
+                go(next);
+            }
+            @Override public void refresh() { if (!isDestroyed() && ui) render(); }
+            @Override public void message(String message) { showNote(message); }
+            @Override public void choice(String title, String body, Object[]... choices) { openChoice("data", Strings.MODS, title, body, choices); }
+            @Override public boolean mutate(Runnable retry) { return needGameClosed(Strings.MODS_CHANGING, retry); }
+            @Override public void gate(View view, Runnable retry) { gameControl(view, Strings.MODS_CHANGING, retry); }
+            @Override public void pick(boolean tree) { pickMod(tree); }
+            @Override public void play(boolean vanilla) { if (vanilla) startWithoutMods(); else startGame(); }
+            @Override public void saves() { go(Screen.SAVES); }
+        });
+        return modScreens;
+    }
+    private void modScreen(ModScreens.Page page) {
+        header("data", mods().title(page), noteOk ? Widgets.Chip.OK : Widgets.Chip.WARN, note.isEmpty() ? null : note);
+        primary = mods().draw(board, page);
+        prompts(prompt("A", Strings.P_SELECT, v -> selectFocused()), backPrompt(),
+                screen == Screen.MODS ? prompt("X", Strings.MODS_ADD, v -> mods().add()) : null,
+                prompt("+", Strings.P_START, v -> mods().plus()));
+    }
+    private void pickMod(boolean tree) {
+        if (!needGameClosed(Strings.MODS_CHANGING, () -> pickMod(tree))) return;
+        if (ModManager.pending()) { go(ModManager.busy ? Screen.MOD_IMPORT_PROGRESS : Screen.MOD_IMPORT_PREVIEW); return; }
+        Intent pick = tree ? new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                : new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                        .putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/zip", "application/x-zip-compressed", "application/octet-stream"});
+        pick.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try { startActivityForResult(pick, tree ? REQ_MODS_TREE : REQ_MODS_ZIP); }
+        catch (ActivityNotFoundException missing) { showNote(Strings.PICKER_MISSING); }
+    }
+
     private void data() {
         statusChip = header("data", Strings.GAME_DATA, noteOk ? Widgets.Chip.OK : Widgets.Chip.WARN, note.isEmpty() ? null : note);
         InstallState install = InstallState.read(this);
         boolean installed = install.installed();
-        Widgets.Panel list = panel(80, 186, 1040, 720, false, 28, 24);
+        Widgets.Panel listPanel = panel(80, 186, 1040, 720, false, 28, 24);
+        ScrollView dataScroll = new ScrollView(this); LinearLayout list = Widgets.column(this);
+        dataScroll.addView(list); listPanel.addView(dataScroll, new LinearLayout.LayoutParams(-1, 0, 1));
         Widgets.Row installedRow = dataRow(list, "installed", Strings.INSTALLED, installed ? Strings.setupFormat(install.setupVersion(), install.route()) : Strings.NOT_INSTALLED,
                 installed ? Strings.size(dataBytes()) + " · " + Strings.VERIFIED : Strings.NOT_INSTALLED, installed ? Theme.ZONAI : Theme.AMBER, null);
         boolean missing = !StorageLocation.available(this);
@@ -1647,6 +1731,8 @@ public final class SetupActivity extends Activity implements SetupService.Listen
         reset.dimmed(missing || !driver.isFile());
         gameControl(driverRow, "Changing the driver", this::pickDriver);
         gameControl(reset, "Changing the driver", this::resetDriver);
+        dataRow(list, "mods", Strings.MODS, Strings.MODS_INTRO,
+                Strings.bytes(ModManager.catalog.stream().mapToLong(ModStore.Mod::bytes).sum()) + " · " + Strings.MODS_NEXT, Theme.TEXT2, v -> mods().open());
         if (missing && StorageLocation.accessLost(this))
             dataRow(list, "access", Strings.ACCESS_FIX_ROW, Strings.ACCESS_FIX_HINT, Strings.ACCESS_OFF, Theme.WARN, v -> openAccessSettings());
         else if (missing) dataRow(list, "again", Strings.SETUP_AGAIN_ROW, Strings.SETUP_AGAIN_HINT, "", Theme.TEXT3, v -> go(Screen.STORAGE));
@@ -1694,6 +1780,7 @@ public final class SetupActivity extends Activity implements SetupService.Listen
             case "companion": detailText.setText((SettingsStore.secondaryDisplay(this) ? "" : Strings.ART_NOT_NEEDED + ". ") + Strings.COMPANION_TEXT); break;
             case "shaders": detailText.setText(Strings.SHADERS_TEXT); break;
             case "driver": case "driver-reset": detailText.setText(Strings.DRIVER_TEXT); break;
+            case "mods": detailText.setText(Strings.MODS_WHOLE_FILES + "\n" + Strings.MODS_SAVE_RISK); break;
             case "rerun": detailText.setText(Strings.RERUN_TEXT); break;
             default: detailText.setText(Strings.DELETE_TEXT);
         }
@@ -2840,6 +2927,11 @@ public final class SetupActivity extends Activity implements SetupService.Listen
         if (request == UpdateInstaller.REQUEST_SOURCES) { if (updater != null) updater.permissionReturned(); return; }
         if (code != RESULT_OK || data == null) return;
         if (request == REQ_DRIVER) { if (data.getData() != null) installDriver(data.getData()); return; }
+        if (request == REQ_MODS_ZIP || request == REQ_MODS_TREE) {
+            if (data.getData() != null && needGameClosed(Strings.MODS_CHANGING, () -> mods().imported(data.getData(), request == REQ_MODS_TREE)))
+                mods().imported(data.getData(), request == REQ_MODS_TREE);
+            return;
+        }
         if (request == REQ_EXPORT) { if (data.getData() != null) writeExport(data.getData()); return; }
         if (request == REQ_IMPORT_ZIP || request == REQ_IMPORT_TREE) { if (data.getData() != null) stageImport(data.getData(), request == REQ_IMPORT_TREE); return; }
         if (request == REQ_MIRROR) { if (data.getData() != null) useMirror(data.getData()); return; }
@@ -2909,6 +3001,7 @@ public final class SetupActivity extends Activity implements SetupService.Listen
         return pending && (stages == null || !Arrays.asList(InstallState.PAIR).containsAll(Arrays.asList(stages)));
     }
     private void launchService(String[] stages) {
+        if (ModManager.pending()) { showNote(Strings.MODS_FINISH_IMPORT); return; }
         if (stages == null && !InstallState.read(this).anyDone())
             Inputs.prefs(this).edit().remove(ArtPolicy.DECLINED).apply();
         if (stages == null || stages.length != 1 || !InstallState.OPTIONAL.equals(stages[0]))
