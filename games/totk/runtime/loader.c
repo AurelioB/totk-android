@@ -726,7 +726,9 @@ int main(int argc,char **argv) {
  for(unsigned i=0;i<NM;i++)map_module(&modules[i],argv[1]);
  __atomic_store_n(&modules_published,1,__ATOMIC_RELEASE);
  for(unsigned i=0;i<NM;i++)relocate(&modules[i]);
+#if defined(TOTK_GAME_V143)
  for(unsigned i=0;i<NM;i++)if(!strcmp(modules[i].name,"main"))runtime_mods_apply(&modules[i],argv[1]);
+#endif
  for(unsigned i=0;i<NM;i++)if(!strcmp(modules[i].name,"main"))runtime_game_patches(&modules[i]);
 #if !TARGET_OS_IPHONE
  if(!strcmp(argv[2],"export-ios")){const char *out=getenv("TOTK_EXPORT_IOS");need(out!=NULL,"export-ios needs TOTK_EXPORT_IOS=<dir>");export_ios_text(argv[1],out);return 0;}
