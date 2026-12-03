@@ -193,7 +193,7 @@ int main(int argc,char **argv){if(argc!=2)return 2;Module m={.name="main",.diges
         env={k:v for k,v in os.environ.items() if not k.startswith('TOTK_')}
         pin=json.loads(self.pins.read_text())
         env.update(TOTK_MODS_PLAN=str(plan),TOTK_ROMFS_PROOF_DIR=str(proofs),
-                   TOTK_ROMFS_TEST_INDEX=pin['romfs_index_sha256'])
+                   TOTK_ROMFS_TEST_INDEX=pin['romfs_index_sha256'],TOTK_ROMFS_TEST_IMAGE=pin['romfs']['sha256'])
         base=self.game/'extracted/v143/romfs/romfs.bin'
         subprocess.run([self.overlay,base,self.mods/'alpha/base/romfs'],env=env,check=True,capture_output=True)
         before={p.name:(p.read_bytes(),p.stat().st_mtime_ns) for p in proofs.iterdir()}

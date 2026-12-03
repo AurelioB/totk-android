@@ -38,6 +38,8 @@ int main(int argc, char **argv) {
     romfs_index_sha256 = "3075f88218a91e07c5ae879fcceeaf40046999eaa2df4eaae468dba1e9ea2c469";
     const char *index_digest = getenv("TOTK_ROMFS_TEST_INDEX");
     if (index_digest && strlen(index_digest) == 64) romfs_index_sha256 = index_digest;
+    const char *image_digest = getenv("TOTK_ROMFS_TEST_IMAGE");
+    if (image_digest && strlen(image_digest) == 64) romfs_image_sha256 = image_digest;
 
     if(getenv("TOTK_MODS_PLAN")){
         setenv("TOTK_ROMFS_PATCHES","0",1);overlay_init(".");strcpy(mount_name,"rom");

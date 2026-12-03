@@ -19,7 +19,8 @@ int main(void) {
  {0x2d02094,"DRS"},{0x1047b2c,"native frame pacing"},{0xbe14a8,"native frame pacing"}};
  for(unsigned i=0;i<sizeof t/sizeof *t;i++){const char *s=mods_builtin_owner(t[i].off,4,0x2c00000,0x5000000);assert(s&&strstr(s,t[i].owner));}
  assert(!mods_builtin_owner(0x67f11c,4,0x2c00000,0x5000000));
- assert(mods_builtin_owner(0x2c00008,4,0x2c00004,0x5000000));
+ assert(!mods_builtin_owner(0x2c00008,4,0x2c00004,0x5000000));
+ assert(mods_builtin_owner(0x2c00010,4,0x2c00004,0x5000000));
  uint32_t branch=0x14000024;ModSafety s={.text_end=0x2c00000};ModIpsRecord r={.addr=0x67f11c,.len=4,.data=(uint8_t *)&branch};unsigned bad,other;
  assert(!mod_patch_check(&s,&r,1,mods_builtin_owner,0x5000000,&bad,&other));
  r.addr=0xbe14a8;assert(strstr(mod_patch_check(&s,&r,1,mods_builtin_owner,0x5000000,&bad,&other),"native frame pacing"));

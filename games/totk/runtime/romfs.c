@@ -79,8 +79,6 @@ static char **added;       /* RomFS paths of the added files, sorted; added[k] i
 static size_t nadded;
 static uint32_t handle_ovl[NH]; /* overlay slot + 1 of an open handle, 0 = original */
 static int handle_fd[NH];       /* the handle's open overlay file, when handle_ovl is set */
-static const ModPlanItem *overlay_managed;
-static size_t overlay_priority,managed_inventory;
 typedef struct { uint64_t offset,size;uint32_t name,len; } Entry;
 _Static_assert(sizeof(Entry)==24,"index entry layout");
 static Entry entry(uint64_t i) {Entry e;memcpy(&e,index_bytes+24+i*24,24);return e;}
@@ -199,6 +197,8 @@ static void sha_range(int fd,uint64_t offset,uint64_t size,const char *expected,
  if(strcmp(hex,expected)){fprintf(stderr,"[totk] RomFS overlay: %s SHA-256 %s, manifest says %s\n",what,hex,expected);runtime_fail("RomFS overlay integrity mismatch");}
 }
 static uint64_t lower(const char *name);
+static const ModPlanItem *overlay_managed;
+static size_t overlay_priority,managed_inventory;
 static int path_ok(const char *p);
 /* Adapted from upstream PR #54. Reuse a full overlay verification only while
    its manifest entries, opened files, base image parts and index still match. */

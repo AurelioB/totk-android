@@ -27,6 +27,7 @@ class ModPrepareTests(unittest.TestCase):
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <fcntl.h>
 int main(int argc,char **argv){
  if(argc!=4)return 2;
  char *request=NULL;size_t n=0;if(st_read_file(argv[1],&request,&n,1u<<20))return 2;

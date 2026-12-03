@@ -171,13 +171,13 @@ public class ModStoreProbe {
           return ModFiles.map("ok",!blocked,"safety",prepared==0?"missing":"ok","errors",blocked?List.of(ModFiles.map("code","safety_missing")):List.of());
         }
       };
-      store=new ModStore(game,missing);
-      install(store,"files");store.publish(false,new ModFiles.Cancel(),progress);
+      ModStore safetyStore=new ModStore(game,missing);
+      install(safetyStore,"files");safetyStore.publish(false,new ModFiles.Cancel(),progress);
       require(missing.prepared==0,"RomFS-only import/start required original setup picks");
-      try(ModPackage p=pack(store,"code",new String[][]{{"exefs/"+"a".repeat(64)+".ips","PATCH"}})) {p.install(new ModFiles.Cancel(),progress,false);}
+      try(ModPackage p=pack(safetyStore,"code",new String[][]{{"exefs/"+"a".repeat(64)+".ips","PATCH"}})) {p.install(new ModFiles.Cancel(),progress,false);}
       require(missing.prepared==1,"selected code did not prepare missing safety");
-      store.publish(false,new ModFiles.Cancel(),progress);require(missing.prepared==1,"valid safety prepared again");
-      store.publish(true,new ModFiles.Cancel(),progress);require(missing.prepared==1,"vanilla prepared code metadata");
+      safetyStore.publish(false,new ModFiles.Cancel(),progress);require(missing.prepared==1,"valid safety prepared again");
+      safetyStore.publish(true,new ModFiles.Cancel(),progress);require(missing.prepared==1,"vanilla prepared code metadata");
       break;
     }
     case "migration": {
