@@ -44,10 +44,8 @@ final class ModImport {
             if (++count > MAX_ENTRIES) throw new ModFiles.Invalid("too_many", "More than " + MAX_ENTRIES + " entries");
             if (!entries.add(path)) throw new ModFiles.Invalid("duplicate", path);
             String[] parts = path.split("/");
-            for (int i = 0; i < parts.length; i++) if (parts[i].equalsIgnoreCase("romfs") || parts[i].equalsIgnoreCase("exefs")) {
-                if (parts.length - i - 2 > MAX_DEPTH) throw new ModFiles.Invalid("bad_path", "Content depth exceeds 32: " + path);
-                break;
-            }
+            int content = contentAt(parts);
+            if (content >= 0 && parts.length - content - 2 > MAX_DEPTH) throw new ModFiles.Invalid("bad_path", "Content depth exceeds 32: " + path);
             for (int i = 1; i < parts.length; i++) {
                 String parent = String.join("/", Arrays.copyOf(parts, i));
                 if (outputs.contains(parent)) throw new ModFiles.Invalid("collision", parent);
@@ -63,7 +61,7 @@ final class ModImport {
             String lower = path.toLowerCase(Locale.ROOT);
             if (lower.endsWith(".exe") || lower.endsWith(".dll") || lower.endsWith(".sh") || lower.endsWith(".bat") || lower.endsWith(".so")) return false;
             for (String part : parts) if (junk(part)) return false;
-            for (int i = 0; i < parts.length - 1; i++) if (parts[i].equalsIgnoreCase("romfs") || parts[i].equalsIgnoreCase("exefs") || parts[i].equals("exefs_patches")) return true;
+            if (contentPrefix(path) != null) return true;
             String name = parts[parts.length - 1];
             return name.equals("info.json") || name.endsWith(".tkproj") || name.equals("manifest.tsv");
         }
@@ -116,8 +114,21 @@ final class ModImport {
     }
     static boolean metadata(String path) { return path.endsWith(".json") || path.endsWith(".tkproj"); }
     static boolean patch(String path) { String p = path.toLowerCase(Locale.ROOT); return p.endsWith(".ips") || p.endsWith(".ips32") || p.endsWith(".pchtxt"); }
+    static int contentAt(String[] parts) {
+        for (int i = 0; i < parts.length; i++) {
+            if (parts[i].equals("options") && i + 3 < parts.length) { i += 2; continue; }
+            if (parts[i].equalsIgnoreCase("romfs") || parts[i].equalsIgnoreCase("exefs")) return i;
+        }
+        return -1;
+    }
+    static String contentPrefix(String path) {
+        String[] parts = path.split("/"); int at = contentAt(parts);
+        if (at >= 0 && at < parts.length - 1) return String.join("/", Arrays.copyOf(parts, at));
+        for (int i = 0; i < parts.length - 2; i++) if (parts[i].equals("exefs_patches")) return String.join("/", Arrays.copyOf(parts, i + 2));
+        return null;
+    }
     static String canonical(String path) {
-        String[] parts = path.split("/"); for (int i = 0; i < parts.length; i++) if (parts[i].equalsIgnoreCase("romfs") || parts[i].equalsIgnoreCase("exefs")) { parts[i] = parts[i].toLowerCase(Locale.ROOT); break; }
+        String[] parts = path.split("/"); int at = contentAt(parts); if (at >= 0) parts[at] = parts[at].toLowerCase(Locale.ROOT);
         return String.join("/", parts);
     }
     static void addTree(Session session, File root, boolean selectedRomfs) throws IOException {

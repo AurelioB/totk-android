@@ -90,7 +90,9 @@ public class ModStoreProbe {
         require(new File(files,"mods-boot-in-progress").isFile(),"start raced crash marker"); starts[0]++;
       });
       require(starts[0]==1&&ModLaunch.interrupted(files),"boot interruption not recorded");
-      Files.writeString(new File(files,"mods-boot-ok").toPath(),"TOTKMODS1\n"); require(!ModLaunch.interrupted(files),"ready signal ignored");
+      Files.writeString(new File(files,"mods-boot-ok").toPath(),"TOTKMODS1\t"+"0".repeat(64)+"\n"); require(ModLaunch.interrupted(files),"unrelated ready signal cleared marker");
+      String revision=Files.readAllLines(new File(files,"mods-boot-in-progress").toPath()).get(0).split("\t")[3];
+      Files.writeString(new File(files,"mods-boot-ok").toPath(),"TOTKMODS1\t"+revision+"\n"); require(!ModLaunch.interrupted(files),"ready signal ignored");
       require(!ModLaunch.pending(files,store,store.load()),"launched revision still pending");
       api.accept=false;
       try { ModLaunch.start(files,store,false,new ModFiles.Cancel(),progress,()->{},2,42,()->starts[0]++); throw new AssertionError("failed preflight launched"); } catch(ModFiles.Invalid expected) {}

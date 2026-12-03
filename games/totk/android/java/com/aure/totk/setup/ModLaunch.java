@@ -45,7 +45,15 @@ final class ModLaunch {
         File marker = new File(files, "mods-boot-in-progress"); if (!marker.exists()) return false;
         try {
             File ready = new File(files, "mods-boot-ok");
-            if (ready.exists() && ModFiles.text(ready, 64).equals("TOTKMODS1\n")) { Files.delete(marker.toPath()); Files.delete(ready.toPath()); return false; }
+            if (ready.exists()) {
+                String header;
+                try (InputStream in = new FileInputStream(marker)) { byte[] start = in.readNBytes(256); header = new String(start, java.nio.charset.StandardCharsets.UTF_8).split("\n", 2)[0]; }
+                String[] fields = header.split("\t", -1);
+                if (fields.length == 4 && fields[0].equals("TOTKMODS1") && fields[3].matches("[0-9a-f]{64}")
+                        && ModFiles.text(ready, 128).equals("TOTKMODS1\t" + fields[3] + "\n")) {
+                    Files.delete(marker.toPath()); Files.delete(ready.toPath()); return false;
+                }
+            }
         } catch (IOException unavailable) { return true; }
         return true;
     }

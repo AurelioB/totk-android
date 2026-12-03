@@ -12,7 +12,15 @@ import java.util.*;
 /** Filesystem-only mod helpers. Installed content is private to the game directory, never provider-backed. */
 final class ModFiles {
     static final int JSON_LIMIT = 1 << 20;
-    static final Comparator<String> UTF8 = (a, b) -> Arrays.compareUnsigned(a.getBytes(StandardCharsets.UTF_8), b.getBytes(StandardCharsets.UTF_8));
+    static final Comparator<String> UTF8 = ModFiles::compareUtf8;
+    private static int compareUtf8(String a, String b) {
+        int i = 0, j = 0;
+        while (i < a.length() && j < b.length()) {
+            int ac = a.codePointAt(i), bc = b.codePointAt(j); if (ac != bc) return Integer.compare(ac, bc);
+            i += Character.charCount(ac); j += Character.charCount(bc);
+        }
+        return Integer.compare(a.length() - i, b.length() - j);
+    }
     static final class Invalid extends IOException {
         final String code;
         Invalid(String code, String detail) { super(code + (detail == null ? "" : ": " + detail)); this.code = code; }
@@ -51,11 +59,21 @@ final class ModFiles {
         return at;
     }
     static void mkdir(File dir) throws IOException {
-        if (Files.isSymbolicLink(dir.toPath())) throw new Invalid("link", dir.toString());
-        Files.createDirectories(dir.toPath());
+        Deque<Path> missing = new ArrayDeque<>(); Path at = dir.toPath().toAbsolutePath();
+        while (!Files.exists(at, LinkOption.NOFOLLOW_LINKS)) { missing.push(at); at = at.getParent(); }
+        if (!Files.isDirectory(at, LinkOption.NOFOLLOW_LINKS)) throw new Invalid("link_or_special", at.toString());
+        while (!missing.isEmpty()) { Path next = missing.pop(); Files.createDirectory(next); syncDir(next.getParent().toFile()); }
     }
     static void syncDir(File dir) throws IOException { try (FileChannel channel = FileChannel.open(dir.toPath(), StandardOpenOption.READ)) { channel.force(true); } }
-    static void move(File from, File to) throws IOException { Files.move(from.toPath(), to.toPath(), StandardCopyOption.ATOMIC_MOVE); syncDir(to.getParentFile()); }
+    static void move(File from, File to) throws IOException {
+        Files.move(from.toPath(), to.toPath(), StandardCopyOption.ATOMIC_MOVE); syncDir(to.getParentFile());
+        if (!from.getParentFile().equals(to.getParentFile())) syncDir(from.getParentFile());
+    }
+    /** Staged regular files are synced by the importer and their directory tree is synced once before commit. */
+    static void movePayload(File from, File to) throws IOException {
+        if (Files.exists(to.toPath(), LinkOption.NOFOLLOW_LINKS)) throw new Invalid("duplicate", to.toString());
+        Files.move(from.toPath(), to.toPath(), StandardCopyOption.ATOMIC_MOVE);
+    }
     static void atomic(File target, String text) throws IOException {
         if (target.getName().endsWith(".json") && text.getBytes(StandardCharsets.UTF_8).length > JSON_LIMIT) throw new Invalid("metadata", "JSON exceeds 1 MiB: " + target.getName());
         mkdir(target.getParentFile()); File temp = new File(target.getPath() + ".tmp");
@@ -95,7 +113,7 @@ final class ModFiles {
         int depth = 0; boolean quoted = false, escape = false;
         for (int i = 0; i < text.length(); i++) { char c = text.charAt(i); if (quoted) { if (escape) escape = false; else if (c == '\\') escape = true; else if (c == '"') quoted = false; }
             else if (c == '"') quoted = true; else if ((c == '{' || c == '[') && ++depth > 24) throw new Invalid("metadata", "JSON nesting exceeds 24"); else if (c == '}' || c == ']') depth--; }
-        try { return new SaveManager.Json(text).document(); } catch (RuntimeException bad) { throw new Invalid("metadata", bad.getMessage()); }
+        try { return new SaveManager.Json(text, true).document(); } catch (RuntimeException bad) { throw new Invalid("metadata", bad.getMessage()); }
     }
     @SuppressWarnings("unchecked") static Map<String, Object> object(Object value) throws IOException {
         if (!(value instanceof Map)) throw new Invalid("metadata", "Expected object"); return (Map<String, Object>) value;

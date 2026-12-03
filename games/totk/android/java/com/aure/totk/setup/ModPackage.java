@@ -24,8 +24,16 @@ final class ModPackage implements Closeable {
         ModPackage pack = new ModPackage(session, store); TreeSet<String> prefixes = new TreeSet<>(ModFiles.UTF8);
         for (ModImport.Entry entry : session.files) {
             String[] parts = entry.path.split("/"); checkTitle(parts);
-            for (int i = 0; i < parts.length - 1; i++) if (parts[i].equals("romfs") || parts[i].equals("exefs")) { prefixes.add(String.join("/", Arrays.copyOf(parts, i))); break; }
-            for (int i = 0; i < parts.length - 2; i++) if (parts[i].equals("exefs_patches")) prefixes.add(String.join("/", Arrays.copyOf(parts, i + 2)));
+            String prefix = ModImport.contentPrefix(entry.path); if (prefix != null) prefixes.add(prefix);
+        }
+        for (ModImport.Entry entry : session.files) if (entry.path.endsWith("/info.json")) {
+            String[] parts = entry.path.split("/"); int content = ModImport.contentAt(parts);
+            for (int i = 0; i < parts.length; i++) if (parts[i].equals("options") && (content < 0 || i < content)) {
+                String parent = entry.path.substring(0, entry.path.lastIndexOf('/'));
+                boolean payload = parts.length - i == 4 ? prefixes.contains(parent) : prefixes.stream().anyMatch(p -> p.startsWith(parent + "/"));
+                if (!payload) throw new ModFiles.Invalid("unsupported_options", "Declared option has no complete romfs/exefs payload: " + parent);
+                break;
+            }
         }
         TreeMap<String, List<String>> scopes = new TreeMap<>(ModFiles.UTF8);
         for (String prefix : prefixes) {
@@ -96,7 +104,7 @@ final class ModPackage implements Closeable {
         Map<String, Object> d = ModFiles.read(file);
         Set<String> allowed = new HashSet<>(Arrays.asList("Name", "Description", "Priority", "Thumbnail", "Image", "Author", "Version", "Id", "Dependencies", group ? "Type" : "IsDefaultSelected"));
         for (String key : d.keySet()) if (!allowed.contains(key)) throw new ModFiles.Invalid("unsupported_options", file + ": unknown behavior declaration " + key);
-        Object deps = d.get("Dependencies"); if (deps != null && (!(deps instanceof List) || !((List<?>) deps).isEmpty())) throw new ModFiles.Invalid("unsupported_options", "Option dependencies require a merge and are not supported");
+        Object deps = d.get("Dependencies"); if (deps != null && !(deps instanceof Collection && ((Collection<?>) deps).isEmpty()) && !(deps instanceof Map && ((Map<?, ?>) deps).isEmpty())) throw new ModFiles.Invalid("unsupported_options", "Option dependencies require a merge and are not supported");
         if (d.containsKey("IsDefaultSelected") && !(d.get("IsDefaultSelected") instanceof Boolean)) throw new ModFiles.Invalid("unsupported_options", "Invalid default selection");
         return d;
     }
@@ -126,33 +134,49 @@ final class ModPackage implements Closeable {
     private static boolean required(String path) { return ModImport.required(path); }
     void asVariants() throws IOException {
         if (prepared) throw new IOException("Preview already prepared"); if (!ambiguous) return;
-        Candidate combined = candidate(session.source, session.source); String gid = "variant"; List<Object> options = new ArrayList<>();
-        for (Candidate c : candidates) { if (c.sources.size() != 1 || !c.sources.containsKey("base")) throw new ModFiles.Invalid("unsupported_options", "Nested choices cannot be inferred as variants"); String oid = localId(c.sources.get("base")); String root = "options/variant/" + oid;
-            options.add(ModFiles.map("id", oid, "name", c.mod.name(), "description", "Folder name", "priority", 0L, "root", root, "defaultSelected", false)); combined.sources.put(root, c.sources.get("base")); }
-        combined.mod.groups().add(ModFiles.map("id", gid, "name", "Variant", "description", "Inferred from folder names", "priority", 0L, "minSelected", 1L, "maxSelected", 1L, "options", options));
+        Candidate combined = candidate(session.source, session.source); String gid = "variant"; List<Object> options = new ArrayList<>(); String common = null;
+        for (Candidate c : candidates) {
+            if (c.sources.size() != 1 || !c.sources.containsKey("base")) throw new ModFiles.Invalid("unsupported_options", "Nested choices cannot be inferred as variants");
+            String prefix = c.sources.get("base"); boolean ancestor = true;
+            for (Candidate other : candidates) if (other != c && !other.sources.get("base").startsWith(prefix.isEmpty() ? "" : prefix + "/")) ancestor = false;
+            if (ancestor) common = prefix;
+        }
+        for (Candidate c : candidates) {
+            String source = c.sources.get("base"); if (source.equals(common)) { combined.sources.put("base", source); continue; }
+            String oid = localId(source), root = "options/variant/" + oid;
+            options.add(ModFiles.map("id", oid, "name", c.mod.name(), "description", "Folder name", "priority", 0L, "root", root, "defaultSelected", false)); combined.sources.put(root, source);
+        }
+        combined.mod.groups().add(ModFiles.map("id", gid, "name", "Variant", "description", "Inferred from folder names", "priority", 0L, "minSelected", common == null ? 1L : 0L, "maxSelected", 1L, "options", options));
         ModFiles.object(combined.mod.data.get("chosenOptions")).put(gid, new ArrayList<>()); candidates.clear(); candidates.add(combined); ambiguous = false;
     }
     /** Normalize by same-filesystem renames, hash originals once across all choices, and inspect every patch. */
     void prepare(ModFiles.Cancel cancel, ModFiles.Progress progress) throws IOException {
         if (prepared) return;
-        boolean hasRomfs = session.files.stream().anyMatch(e -> e.path.startsWith("romfs/") || e.path.contains("/romfs/"));
+        boolean hasRomfs = false; Map<String, List<ModImport.Entry>> content = new HashMap<>();
+        for (ModImport.Entry entry : session.files) {
+            String prefix = ModImport.contentPrefix(entry.path);
+            if (prefix != null) {
+                content.computeIfAbsent(prefix, key -> new ArrayList<>()).add(entry);
+                if (entry.path.startsWith("romfs/", prefix.isEmpty() ? 0 : prefix.length() + 1)) hasRomfs = true;
+            }
+        }
         try (ModBaseImage base = hasRomfs ? new ModBaseImage(store.game, cancel) : null) {
             for (Candidate c : candidates) {
                 File target = new File(session.staging, c.mod.id); ModFiles.mkdir(target); List<Object> roots = ModFiles.list(c.mod.data.get("romfsRoots")), patches = c.mod.patches(); long size = 0, count = 0;
                 for (Map.Entry<String, String> source : c.sources.entrySet()) {
-                    String prefix = source.getValue().isEmpty() ? "" : source.getValue() + "/"; List<ModImport.Entry> romfs = new ArrayList<>(); Map<String, ModImport.Entry> byPath = new TreeMap<>(ModFiles.UTF8); File authored = null;
-                    for (ModImport.Entry entry : session.files) {
-                        if (!entry.path.startsWith(prefix)) continue; String rel = entry.path.substring(prefix.length());
+                    String prefix = source.getValue().isEmpty() ? "" : source.getValue() + "/"; Map<String, ModImport.Entry> byPath = new TreeMap<>(ModFiles.UTF8); File authored = null;
+                    for (ModImport.Entry entry : content.getOrDefault(source.getValue(), Collections.emptyList())) {
+                        String rel = entry.path.substring(prefix.length());
                         if (rel.equals("romfs/manifest.tsv")) { authored = ModFiles.child(session.raw, entry.path); continue; }
-                        if (rel.startsWith("romfs/")) { romfs.add(entry); byPath.put(rel.substring(6), entry); }
+                        if (rel.startsWith("romfs/")) byPath.put(rel.substring(6), entry);
                         else if (rel.startsWith("exefs/") && ModImport.patch(rel) || source.getValue().contains("exefs_patches/") && !rel.contains("/") && ModImport.patch(rel)) {
                             if (patches.size() == 1024) throw new ModFiles.Invalid("patch_limit", "At most 1024 patch files per mod");
                             String local = source.getKey() + (rel.startsWith("exefs/") ? "/" + rel : "/exefs/" + rel); File from = ModFiles.child(session.raw, entry.path), to = ModFiles.child(target, local); ModFiles.mkdir(to.getParentFile());
                             Map<String, Object> inspected = store.nativeApi.inspect(store.game, from); inspected.put("path", local); inspected.put("sha256", entry.sha); inspected.put("bytes", entry.bytes); inspected.put("module", "main"); inspected.put("defaultSelected", false);
-                            if (!inspected.containsKey("errors")) inspected.put("errors", new ArrayList<>()); patches.add(inspected); ModFiles.move(from, to); size += entry.bytes; count++;
+                            if (!inspected.containsKey("errors")) inspected.put("errors", new ArrayList<>()); patches.add(inspected); ModFiles.movePayload(from, to); size += entry.bytes; count++;
                         }
                     }
-                    if (!romfs.isEmpty()) {
+                    if (!byPath.isEmpty()) {
                         cancel.check(); File destination = ModFiles.child(target, source.getKey() + "/romfs"); ModFiles.mkdir(destination);
                         if (authored != null) validateManifest(authored, byPath, base, cancel);
                         File manifestFile = new File(destination, "manifest.tsv"); long bytes = 0;
@@ -162,7 +186,7 @@ final class ModPackage implements Closeable {
                             for (Map.Entry<String, ModImport.Entry> row : byPath.entrySet()) {
                                 cancel.check(); progress.update("Checking original files", bytes, (int) count, row.getKey()); ModImport.Entry entry = row.getValue();
                                 manifest.write(row.getKey() + "\t" + entry.bytes + "\t" + entry.sha + "\t" + base.original(row.getKey()) + "\n");
-                                File to = ModFiles.child(destination, row.getKey()); ModFiles.mkdir(to.getParentFile()); ModFiles.move(ModFiles.child(session.raw, entry.path), to); bytes += entry.bytes; count++;
+                                File to = ModFiles.child(destination, row.getKey()); ModFiles.mkdir(to.getParentFile()); ModFiles.movePayload(ModFiles.child(session.raw, entry.path), to); bytes += entry.bytes; count++;
                             }
                             manifest.flush(); stream.getFD().sync();
                         }
@@ -170,11 +194,15 @@ final class ModPackage implements Closeable {
                         roots.add(ModFiles.map("path", source.getKey() + "/romfs", "sha256", ModFiles.sha(manifestFile, cancel), "files", (long) byPath.size(), "bytes", bytes)); size += bytes;
                     }
                 }
+                patches.sort(Comparator.comparing(p -> String.valueOf(((Map<?, ?>) p).get("path")), ModFiles.UTF8));
                 // Inferred groups without a sufficient base require an explicit preview selection.
                 boolean baseSufficient = false; for (Object r : roots) if ("base/romfs".equals(ModFiles.object(r).get("path"))) baseSufficient = true;
                 for (Object p : patches) if (((String) ModFiles.object(p).get("path")).startsWith("base/exefs/") && Boolean.TRUE.equals(ModFiles.object(p).get("matchesGame"))) baseSufficient = true;
                 for (Object g : c.mod.groups()) { Map<String, Object> group = ModFiles.object(g); if ("Folder names".equals(group.get("description")) && !baseSufficient) group.put("minSelected", 1L); }
                 List<Map<String, Object>> matching = new ArrayList<>(); for (Object p : patches) { Map<String, Object> row = ModFiles.object(p); if (Boolean.TRUE.equals(row.get("matchesGame")) && ModFiles.list(row.get("errors")).isEmpty()) matching.add(row); }
+                if (roots.isEmpty() && matching.isEmpty()) {
+                    c.mod.data.put("enabled", false); ModFiles.list(c.mod.data.get("warnings")).add("No usable patch for this build. This mod stays inactive until compatible content is selected.");
+                }
                 // One patch per root defaults on; several matching files in a root need explicit selection.
                 Map<String, List<Map<String, Object>>> perRoot = new HashMap<>(); for (Map<String, Object> p : matching) { String path = (String) p.get("path"); perRoot.computeIfAbsent(path.substring(0, path.indexOf("/exefs/")), key -> new ArrayList<>()).add(p); }
                 for (List<Map<String, Object>> set : perRoot.values()) if (set.size() == 1) { Map<String, Object> p = set.get(0); p.put("defaultSelected", true); ModFiles.list(c.mod.data.get("chosenPatches")).add(p.get("path")); }
@@ -197,7 +225,13 @@ final class ModPackage implements Closeable {
         if (!seen.equals(entries.keySet())) throw new ModFiles.Invalid("manifest", "Authored manifest omits staged files");
     }
     static String line(BufferedReader in) throws IOException {
-        StringBuilder out = new StringBuilder(); for (int c; (c = in.read()) != -1;) { if (c == '\n') return out.toString(); if (c != '\r') out.append((char) c); if (out.length() > ModImport.MAX_PATH + 200) throw new ModFiles.Invalid("manifest", "Manifest line too long"); } return out.length() == 0 ? null : out.toString();
+        StringBuilder out = new StringBuilder();
+        for (int c; (c = in.read()) != -1;) {
+            if (c == '\n') { if (out.length() > 0 && out.charAt(out.length() - 1) == '\r') out.setLength(out.length() - 1); return out.toString(); }
+            out.append((char) c); if (out.length() > ModImport.MAX_PATH + 200) throw new ModFiles.Invalid("manifest", "Manifest line too long");
+        }
+        if (out.length() > 0 && out.charAt(out.length() - 1) == '\r') out.setLength(out.length() - 1);
+        return out.length() == 0 ? null : out.toString();
     }
     private static void syncTree(File root) throws IOException {
         try (java.util.stream.Stream<Path> paths = Files.walk(root.toPath())) { Iterator<Path> it = paths.filter(Files::isDirectory).sorted(Comparator.reverseOrder()).iterator(); while (it.hasNext()) ModFiles.syncDir(it.next().toFile()); }
@@ -257,6 +291,7 @@ final class ModPackage implements Closeable {
                 c.mod.data.put("sizeBytes", keptBytes); c.mod.data.put("fileCount", keptFiles); ModFiles.list(c.mod.data.get("kind")).remove("patches");
                 for (String local : c.sources.keySet()) ModFiles.delete(ModFiles.child(new File(session.staging, c.mod.id), local + "/exefs"));
             }
+            if (ModFiles.number(c.mod.data, "fileCount") == 0) throw new ModFiles.Invalid("no_content", "No complete game files remain after omitting unsupported code");
             ModStore.validate(c.mod, true);
             boolean replacing = false; for (ModStore.Mod old : all) if (old.id.equals(c.mod.id)) replacing = true;
             if (!replacing) c.mod.data.put("order", (long) (all.size() + added.size()));
