@@ -64,7 +64,17 @@ public class ModStoreProbe {
         try { draft.roots(); throw new AssertionError("required accepted empty"); } catch(ModFiles.Invalid expected) { require(expected.code.equals("options_required"),"wrong cardinality error"); }
         draft.defaults(); require(draft.roots().equals(mod.roots()),"defaults lost"); p.install(new ModFiles.Cancel(),progress,false);
         require(store.load().get(0).roots().equals(mod.roots()),"option metadata roundtrip");
-      } break;
+      }
+      try(ModPackage p=pack(store,"optional",new String[][]{{"options/one/info.json","{\"Type\":\"Single\"}"},{"options/one/a/info.json","{\"IsDefaultSelected\":true}"},{"options/one/a/romfs/one","A"},{"options/two/info.json","{\"Type\":\"Multi\"}"},{"options/two/b/romfs/two","B"}})) {
+        require(Boolean.TRUE.equals(p.preflight(new ModFiles.Cancel(),progress).get("ok")),"optional import preflight refused");
+        for(Object g:p.candidates.get(0).mod.groups())require(ModFiles.number(ModFiles.object(g),"minSelected")==0,"declared optional group made required");
+        p.install(new ModFiles.Cancel(),progress,false);
+        ModStore.Mod mod=store.load().stream().filter(m->m.id.equals(p.candidates.get(0).mod.id)).findFirst().orElseThrow();
+        for(Object g:mod.groups())require(ModFiles.number(ModFiles.object(g),"minSelected")==0,"optional cardinality lost on import");
+        store.publish(false,new ModFiles.Cancel(),progress);
+        String plan=Files.readString(new File(store.root,"active.txt").toPath());
+        require(plan.lines().filter(line->line.startsWith("romfs\t"+mod.id+"\t")).count()==1,"launch required unselected optional content");
+      }break;
     }
     case "priority": {
       try(ModPackage p=pack(store,"priority",new String[][]{{"romfs/base","base"},{"options/g/info.json","{\"Type\":0}"},{"options/g/a/info.json","{\"Priority\":2,\"IsDefaultSelected\":true}"},{"options/g/a/romfs/file","A"},{"options/g/b/info.json","{\"Priority\":10,\"IsDefaultSelected\":true}"},{"options/g/b/romfs/file","B"}})) {

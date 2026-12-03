@@ -10,6 +10,7 @@ final class ModPackage implements Closeable {
     static final class Candidate {
         ModStore.Mod mod;
         final Map<String, String> sources = new LinkedHashMap<>(); // normalized local root -> source content prefix
+        final Set<String> inferredGroups = new HashSet<>();
         Candidate(ModStore.Mod mod) { this.mod = mod; }
     }
     final ModImport.Session session;
@@ -92,6 +93,7 @@ final class ModPackage implements Closeable {
                     "priority", priority(declaration), "options", new ArrayList<>());
             if (c.mod.groups().size() == 64) throw new ModFiles.Invalid("unsupported_options", "At most 64 option groups");
             c.mod.groups().add(group); ModFiles.object(c.mod.data.get("chosenOptions")).put(gid, new ArrayList<>());
+            if (!info.isFile()) c.inferredGroups.add(gid);
         }
         Map<String, Object> declaration = Collections.emptyMap(); File info = ModFiles.child(session.raw, prefix + "/info.json"); if (info.isFile()) declaration = declaration(info, false);
         boolean selected = Boolean.TRUE.equals(declaration.get("IsDefaultSelected"));
@@ -198,7 +200,7 @@ final class ModPackage implements Closeable {
                 // Inferred groups without a sufficient base require an explicit preview selection.
                 boolean baseSufficient = false; for (Object r : roots) if ("base/romfs".equals(ModFiles.object(r).get("path"))) baseSufficient = true;
                 for (Object p : patches) if (((String) ModFiles.object(p).get("path")).startsWith("base/exefs/") && Boolean.TRUE.equals(ModFiles.object(p).get("matchesGame"))) baseSufficient = true;
-                for (Object g : c.mod.groups()) { Map<String, Object> group = ModFiles.object(g); if ("Folder names".equals(group.get("description")) && !baseSufficient) group.put("minSelected", 1L); }
+                for (Object g : c.mod.groups()) { Map<String, Object> group = ModFiles.object(g); if (c.inferredGroups.contains(group.get("id")) && !baseSufficient) group.put("minSelected", 1L); }
                 List<Map<String, Object>> matching = new ArrayList<>(); for (Object p : patches) { Map<String, Object> row = ModFiles.object(p); if (Boolean.TRUE.equals(row.get("matchesGame")) && ModFiles.list(row.get("errors")).isEmpty()) matching.add(row); }
                 if (roots.isEmpty() && matching.isEmpty()) {
                     c.mod.data.put("enabled", false); ModFiles.list(c.mod.data.get("warnings")).add("No usable patch for this build. This mod stays inactive until compatible content is selected.");
