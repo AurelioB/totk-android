@@ -142,7 +142,15 @@ final class ModStore {
             if (!target.isDirectory()) throw new IOException("Committed install missing: " + id);
         }
         for (Object value : ModFiles.list(journal.get("records"))) { Mod mod = new Mod(ModFiles.object(value)); validate(mod, false); File dir = ModFiles.child(root, mod.id); if (!dir.isDirectory()) throw new IOException("Committed mod missing: " + mod.id); ModFiles.atomic(new File(dir, "mod.json"), ModFiles.json(mod.data)); }
+        for (Object value : ModFiles.list(journal.get("installs"))) retireBackup((String) value);
         Files.deleteIfExists(new File(root, "active.txt").toPath()); Files.delete(new File(root, ".transaction.json").toPath()); ModFiles.syncDir(root);
+    }
+    /** A committed replacement's previous payload can only be cleaned up, never restored. */
+    private void retireBackup(String id) throws IOException {
+        File old = new File(root, ".old-" + id);
+        if (!old.exists()) return;
+        File cleanup = new File(root, ".deleting-" + ModFiles.newId()); ModFiles.move(old, cleanup);
+        try { ModFiles.delete(cleanup); } catch (IOException pendingCleanup) { /* Recovery retries cleanup-only bytes. */ }
     }
     void recover() throws IOException {
         recoverMigration(); if (!root.exists()) return;
@@ -167,6 +175,7 @@ final class ModStore {
     }
     boolean delete(Mod mod) throws IOException {
         String folder = mod.error.isEmpty() ? mod.id : ModFiles.string(mod.data, "quarantinedFolder"); ModFiles.path(folder); if (folder.contains("/")) throw new IOException("Invalid quarantine folder");
+        retireBackup(folder);
         File from = new File(root, folder), tombstone = new File(root, ".deleting-" + ModFiles.newId()); ModFiles.move(from, tombstone);
         Files.deleteIfExists(new File(root, "active.txt").toPath()); ModFiles.syncDir(root);
         try { ModFiles.delete(tombstone); return true; } catch (IOException pending) { return false; }

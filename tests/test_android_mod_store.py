@@ -219,7 +219,11 @@ public class ModStoreProbe {
       }
       require(store.load().size()==1&&store.load().get(0).id.equals(old.id),"replace changed stable ID");
       require(!new File(store.root,old.id+"/base/romfs/added").exists()&&new File(store.root,old.id+"/base/romfs/new").isFile(),"replace mixed old payload");
-      store.recover(); require(store.load().size()==1,"replacement recovery lost mod"); break;
+      require(store.delete(store.load().get(0)),"replacement delete failed");
+      for(int recovery=0;recovery<2;recovery++){
+        store.recover();require(store.load().isEmpty(),"deleted replacement resurrected in catalog");
+        try(java.util.stream.Stream<Path> paths=Files.walk(store.root.toPath())){require(paths.noneMatch(p->p.getFileName().toString().equals("added")||p.getFileName().toString().equals("new")),"deleted payload resurrected");}
+      }break;
     }
     case "quarantine": {
       ModStore.Mod mod=install(store,"broken"); Files.writeString(new File(store.root,mod.id+"/mod.json").toPath(),"{broken"); require(!store.load().get(0).error.isEmpty(),"corrupt catalog hidden");
