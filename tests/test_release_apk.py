@@ -70,6 +70,12 @@ class AuditTests(unittest.TestCase):
     def test_game_file_magic_fails_even_under_an_allowed_name(self):
         self.assertTrue(any('starts like a game file' in p for p in self.audit({**GOOD, 'assets/pso_keys.bin': b'SARC' + bytes(8)})))
 
+    def test_mod_safety_metadata_never_ships(self):
+        self.assertTrue(any('mod-safety-v1.bin' in p for p in
+                            self.audit({**GOOD, 'assets/mod-safety-v1.bin': b'sidecar'})))
+        self.assertTrue(any('starts like a game file' in p for p in
+                            self.audit({**GOOD, 'assets/pso_keys.bin': b'TOTKMSF1' + bytes(32)})))
+
     def test_fonts_stored_shader_list_compressed_and_committed(self):
         with zipfile.ZipFile(self.dir / 'f.apk', 'w') as z:
             for name, data in GOOD.items():

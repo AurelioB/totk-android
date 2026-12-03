@@ -64,6 +64,8 @@
 #include "adreno_gmem.h"
 #include "android_exit_notice_jni.h"
 #include "overlay_chord.h"
+#include "mod_runtime.h"
+#include "mod_launch.h"
 int totk_host_main(int argc, char **argv);
 #include "android_pause.h"
 static AndroidGamePause game_pause = ANDROID_GAME_PAUSE_INIT;
@@ -102,6 +104,51 @@ static ANativeActivity *g_activity;
 ANativeActivity *runtime_android_activity(void) { return g_activity; }   /* runtime/feedback_android.c */
 void runtime_android_feedback_hardware(ANativeActivity *a);              /* runtime/feedback_android.c */
 const char *runtime_android_private_files(void) { return g_activity ? g_activity->internalDataPath : NULL; }
+
+/* Observe the existing successful-present counter off the frame path. No new
+ * allocation, syscall or lock is added to presentation. */
+static char mods_boot_ok_path[1200],mods_boot_private[1024],mods_boot_record[80];
+static pthread_t mods_boot_thread;
+static int mods_boot_started;
+static atomic_int mods_boot_cancel;
+static void mods_boot_stop(void) {
+    if(!mods_boot_started)return;
+    atomic_store_explicit(&mods_boot_cancel,1,memory_order_release);
+    pthread_join(mods_boot_thread,NULL);mods_boot_started=0;
+}
+static void *mods_boot_ready(void *unused) {
+    (void)unused;
+    while(!atomic_load_explicit(&mods_boot_cancel,memory_order_acquire)&&!atomic_load_explicit(&presented,memory_order_acquire))usleep(100000);
+    if(atomic_load_explicit(&mods_boot_cancel,memory_order_acquire))return NULL;
+    char temporary[1216];snprintf(temporary,sizeof temporary,"%s.tmp",mods_boot_ok_path);
+    int fd=open(temporary,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC|O_NOFOLLOW,0600);
+    size_t len=strlen(mods_boot_record);
+    int ok=fd>=0&&write(fd,mods_boot_record,len)==(ssize_t)len&&fsync(fd)==0;
+    if(fd>=0)close(fd);
+    if(ok)ok=rename(temporary,mods_boot_ok_path)==0;
+    if(ok){fd=open(mods_boot_private,O_RDONLY|O_DIRECTORY|O_CLOEXEC);ok=fd>=0&&fsync(fd)==0;if(fd>=0)close(fd);}
+    if(!ok)unlink(temporary);
+    fprintf(stderr,"[mods] code=boot_ready published=%d signal=first_successful_present\n",ok);
+    return NULL;
+}
+static int mods_launch_config(const ANativeActivity *a,const char *version) {
+    JNIEnv *env=a->env;jclass cls=(*env)->GetObjectClass(env,a->clazz);
+    jmethodID consume=(*env)->GetMethodID(env,cls,"consumeModsVanillaOnce","()Z");
+    if(!consume){if((*env)->ExceptionCheck(env))(*env)->ExceptionClear(env);(*env)->DeleteLocalRef(env,cls);return 0;}
+    jboolean vanilla=(*env)->CallBooleanMethod(env,a->clazz,consume);(*env)->DeleteLocalRef(env,cls);
+    if((*env)->ExceptionCheck(env)){(*env)->ExceptionClear(env);return 0;}
+    return mods_launch_env(g_data,version,vanilla);
+}
+static void mods_boot_watch(const char *priv) {
+    mods_boot_stop();
+    ModPlan *plan=runtime_mods_plan();if(plan->vanilla||!plan->managed||!plan->count)return;
+    snprintf(mods_boot_ok_path,sizeof mods_boot_ok_path,"%s/mods-boot-ok",priv);
+    snprintf(mods_boot_private,sizeof mods_boot_private,"%s",priv);unlink(mods_boot_ok_path);
+    snprintf(mods_boot_record,sizeof mods_boot_record,"TOTKMODS1\t%s\n",plan->revision);
+    atomic_store_explicit(&mods_boot_cancel,0,memory_order_release);
+    int rc=pthread_create(&mods_boot_thread,NULL,mods_boot_ready,NULL);
+    if(!rc)mods_boot_started=1;else fprintf(stderr,"[mods] code=boot_ready_watch_failed errno=%d\n",rc);
+}
 
 /* The Android UI reads startup progress independently of the game's Vulkan surface. */
 static pthread_mutex_t boot_progress_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -1384,7 +1431,7 @@ static void live_ctl_start(void) {
    refused, since the process outlives a finished activity and the launcher would otherwise see a game running.
    A refusal also honors an inherited explicit logcat opt-in; environment files are not read yet. */
 static int g_game_lock = -1;
-static int start_refused(void) { if (g_game_lock >= 0) { close(g_game_lock); g_game_lock = -1; } log_mirror_start(); return -1; }
+static int start_refused(void) { mods_boot_stop();if (g_game_lock >= 0) { close(g_game_lock); g_game_lock = -1; } log_mirror_start(); return -1; }
 /* What the launcher menu may write into <private>/settings.env: the option mapping and the frame-generation timing
    block of the settings contract, and the game data folder when it is not on the primary storage (TOTK_DATA_DIR, which
    start_game reads before anything else), plus TOTK_AUTOLOAD for a session that writes settings.env and starts the game
@@ -1836,6 +1883,7 @@ static int start_game(const ANativeActivity *a) {
        copied in belong to the shell user, and the app cannot open them for writing (the account file's lock). The
        game folder's user-data/ is imported once, when the private one does not exist yet. */
     const char *priv = a->internalDataPath;
+    if(!mods_launch_config(a,version)){fprintf(stderr,"[mods] code=launch_config_failed\n");return start_refused();}
     char pu[1200]; snprintf(pu, sizeof pu, "%s/user-data", priv);
     snprintf(p, sizeof p, "%s/user-data", g_data);
     if (!is_dir(pu) && is_dir(p)) { int n = copy_tree(p, pu); fprintf(stderr, "[totk-app] saves: imported %d files from %s into %s\n", n, p, pu); }
@@ -1880,6 +1928,7 @@ static int start_game(const ANativeActivity *a) {
     snprintf(p, sizeof p, "%s/shaders/%s/seed.vkpack", g_data, version); if (is_file(p)) env_default("TOTK_VK_SEED_IO", "%s", "1");
     mkdir(pu, 0700);
     snprintf(p, sizeof p, "%s/state", priv); mkdir(p, 0700);
+    mods_boot_watch(priv);
     pipeline_key_asset(a);
     driver_setup(a->internalDataPath);
     runtime_input_diag_start(); /* Android constructors defer until all environment defaults are frozen */
