@@ -141,7 +141,7 @@ public final class SetupService extends Service {
         wake = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "totk:setup");
         wake.acquire(6 * 3600 * 1000L);
         Context context = getApplicationContext();
-        new Thread(() -> {
+        ModLaunch.QUEUE.execute(() -> {
             String result;
             GameLock.Result state = InstallState.gameState(context);
             if (!state.free()) result = failure(moveTo != null ? "move" : "",
@@ -153,7 +153,7 @@ public final class SetupService extends Service {
             } catch (java.io.IOException failed) { result = failure(moveTo != null ? "move" : "", "game_lock", failed.toString()); }
             String completed = result;
             main.post(() -> finish(completed));
-        }, "totk-setup").start();
+        });
     }
 
     private static String work(Context context, String[] stages) {

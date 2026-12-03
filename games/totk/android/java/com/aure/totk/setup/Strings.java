@@ -5,6 +5,10 @@ import java.util.Locale;
 /** Every user-visible menu and setup text, in one place so a translation only has to replace this class.
  * The APK has no resource table (it is built without aapt2), so strings cannot live in res/values. */
 final class Strings {
+    static final String MODS = "Mods";
+    static final String MODS_BLOCKED = "The mod plan could not be started";
+    static final String MODS_VANILLA = "Start without mods once";
+    static final String MODS_VANILLA_HINT = "Keeps built-in port patches; does not change your mods, options, or order";
     private Strings() { }
 
     static final String APP = "TotK Native";

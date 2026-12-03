@@ -83,6 +83,23 @@ public class ModStoreProbe {
       }
       try(ModPackage p=pack(store,"collection",new String[][]{{"load/0100F2C0115B6000/A/romfs/file","A"},{"load/0100F2C0115B6000/B/romfs/file","B"}})) { require(!p.ambiguous&&p.candidates.size()==2,"collection flattened"); } break;
     }
+    case "launch": {
+      install(store,"launch"); File files=new File(game,"private"); files.mkdirs(); int[] starts={0};
+      ModLaunch.start(files,store,false,new ModFiles.Cancel(),progress,()->{},1,42,()-> {
+        require(new File(store.root,"active.txt").isFile(),"start raced publication");
+        require(new File(files,"mods-boot-in-progress").isFile(),"start raced crash marker"); starts[0]++;
+      });
+      require(starts[0]==1&&ModLaunch.interrupted(files),"boot interruption not recorded");
+      Files.writeString(new File(files,"mods-boot-ok").toPath(),"TOTKMODS1\n"); require(!ModLaunch.interrupted(files),"ready signal ignored");
+      require(!ModLaunch.pending(files,store,store.load()),"launched revision still pending");
+      api.accept=false;
+      try { ModLaunch.start(files,store,false,new ModFiles.Cancel(),progress,()->{},2,42,()->starts[0]++); throw new AssertionError("failed preflight launched"); } catch(ModFiles.Invalid expected) {}
+      require(starts[0]==1,"stale plan started");
+      try { ModLaunch.locked(files,()-> { throw new IOException("pending start"); },()-> { throw new AssertionError("locked mutation ran"); }); throw new AssertionError("gate ignored"); } catch(IOException expected) {}
+      api.accept=true; ModLaunch.start(files,store,true,new ModFiles.Cancel(),progress,()->{},3,42,()->starts[0]++);
+      require(starts[0]==2&&!new File(files,"mods-boot-in-progress").exists()&&store.load().get(0).enabled(),"vanilla changed persistent selection");
+      break;
+    }
     case "preflight": {
       install(store,"launch"); store.publish(false,new ModFiles.Cancel(),progress); String old=Files.readString(new File(store.root,"active.txt").toPath()); api.accept=false;
       try { store.publish(false,new ModFiles.Cancel(),progress); throw new AssertionError("preflight ignored"); } catch(ModFiles.Invalid expected) {}
@@ -134,11 +151,11 @@ class ModStoreTests(unittest.TestCase):
         probe = cls.work / 'ModStoreProbe.java'; probe.write_text(PROBE)
         cls.classes = cls.work / 'classes'
         subprocess.run(['javac', '--release', '17', '-d', str(cls.classes), str(probe),
-                        *map(str, (JAVA / p for p in ('ModImport.java', 'ModFiles.java', 'ModStore.java', 'ModPackage.java', 'ModBaseImage.java', 'SaveManager.java', 'Settings.java', 'GameLock.java')))],
+                        *map(str, (JAVA / p for p in ('ModImport.java', 'ModFiles.java', 'ModStore.java', 'ModPackage.java', 'ModBaseImage.java', 'ModLaunch.java', 'SaveManager.java', 'Settings.java', 'GameLock.java')))],
                        check=True, text=True, timeout=30)
 
     def test_catalog_options_recovery_and_launch(self):
-        for mode in ('catalog', 'journal', 'options', 'priority', 'refusals', 'variants', 'preflight', 'quarantine', 'migration', 'replace'):
+        for mode in ('catalog', 'journal', 'options', 'priority', 'refusals', 'variants', 'preflight', 'quarantine', 'migration', 'replace', 'launch'):
             with self.subTest(mode=mode):
                 case = tempfile.mkdtemp(dir=self.work)
                 result = subprocess.run(['java', '-cp', str(self.classes), 'com.aure.totk.setup.ModStoreProbe', mode, case],

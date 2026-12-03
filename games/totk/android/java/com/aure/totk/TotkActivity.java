@@ -180,6 +180,12 @@ public final class TotkActivity extends NativeActivity {
     }
     /** Native-only session proof/events; START and PAUSE enqueue without IO or waits. */
     public static void gameSessionEvent(int event, byte[] log, byte[] data) { ExitNotice.nativeEvent(event, log, data); }
+    /** Called once by the first live native configuration, not from a library constructor. */
+    public boolean consumeModsVanillaOnce() {
+        boolean vanilla = getIntent().getBooleanExtra("com.aure.totk.MODS_VANILLA_ONCE", false);
+        getIntent().removeExtra("com.aure.totk.MODS_VANILLA_ONCE");
+        return vanilla;
+    }
     @Override protected void onCreate(Bundle state) {
         ExitNotice.attach(this);
         super.onCreate(state);

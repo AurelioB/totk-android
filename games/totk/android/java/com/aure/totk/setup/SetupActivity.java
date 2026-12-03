@@ -108,6 +108,7 @@ public final class SetupActivity extends Activity implements SetupService.Listen
     private boolean sharingDetails;
     private String note = "", licence = "";
     private String gameError;
+    private boolean launchingMods, vanillaModsOnce;
     /** D-pad focus to restore when navigating back to a screen (by view tag). */
     private final Map<Screen, Object> focusMemory = new HashMap<>();
     private Object restoreFocus;
@@ -620,7 +621,7 @@ public final class SetupActivity extends Activity implements SetupService.Listen
         gameHoldOpening = true;
         updateGameHold();
         // After a game error the menu is shown (with the reason) even when it is set to start the game directly.
-        if (gameError == null && !settingsShortcut && !getIntent().getBooleanExtra(EXTRA_UPDATE, false) && pendingUpdate() == null
+        if (gameError == null && !ModLaunch.interrupted(getFilesDir()) && !settingsShortcut && !getIntent().getBooleanExtra(EXTRA_UPDATE, false) && pendingUpdate() == null
                 && !SetupService.status.running && !SetupService.jobActive(this) && InstallState.read(this).playable()
                 && SettingsStore.skipMenu(this) && StorageLocation.available(this) && !StorageLocation.migrationPending(this, true)) {
             // translucent theme + no content: nothing flashes before the game. A save folder is synced first (newer
@@ -875,17 +876,45 @@ public final class SetupActivity extends Activity implements SetupService.Listen
             if (screen == Screen.SAVE_ERROR) render(); else go(Screen.SAVE_ERROR);
             return;
         }
-        gameError = null;
-        try { GameLock.start(getFilesDir(), System.currentTimeMillis(), android.os.Process.myPid(),
-                () -> GameLaunch.start(this)); }
-        catch (IOException | RuntimeException failedStart) {
-            if (!ui) showUi();
-            showNote(Strings.gameLockError(failedStart.toString()));
-            return;
-        }
-        finish();
-        overridePendingTransition(0, 0);
+        if (launchingMods) return;
+        launchingMods = true;
+        boolean vanilla = vanillaModsOnce;
+        ModLaunch.QUEUE.execute(() -> {
+            String error = null;
+            try {
+                ModLaunch.Storage storage = new ModLaunch.Storage(StorageLocation.gameDir(this));
+                ModStore store = new ModStore(storage.path, new ModNative());
+                ModLaunch.Gate gate = () -> {
+                    storage.check(StorageLocation.gameDir(this));
+                    if (SetupService.status.running) throw new IOException("Game preparation or moving is in progress");
+                    GameLock.Result state = InstallState.gameState(this);
+                    if (!state.free()) throw new IOException(state.reason);
+                };
+                ModLaunch.start(getFilesDir(), store, vanilla, new ModFiles.Cancel(), (p, b, n, d) -> {}, gate,
+                        System.currentTimeMillis(), android.os.Process.myPid(), () -> {
+                            java.util.concurrent.FutureTask<Void> start = new java.util.concurrent.FutureTask<>(() -> { GameLaunch.start(this, vanilla); return null; });
+                            main.post(start);
+                            try { start.get(); }
+                            catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); throw new IllegalStateException(interrupted); }
+                            catch (java.util.concurrent.ExecutionException failedStart) { throw new IllegalStateException(failedStart.getCause()); }
+                        });
+            } catch (IOException | RuntimeException failure) { error = failure.getMessage(); }
+            String failedMods = error;
+            main.post(() -> {
+                launchingMods = false;
+                if (failedMods != null) {
+                    if (!ui) showUi();
+                    openChoice("data", Strings.MODS, Strings.MODS_BLOCKED, failedMods,
+                            new Object[]{"mods:retry", "Retry", "Check the selected mod plan again", false, (Runnable) () -> launchGame(anyway)},
+                            new Object[]{"mods:vanilla", Strings.MODS_VANILLA, Strings.MODS_VANILLA_HINT, false, (Runnable) this::startWithoutMods});
+                    return;
+                }
+                gameError = null; vanillaModsOnce = false;
+                finish(); overridePendingTransition(0, 0);
+            });
+        });
     }
+    private void startWithoutMods() { vanillaModsOnce = true; startGame(); }
     private void startGame() {
         if (closingGame) return;
         if (SetupService.status.running) { if (screen == Screen.INSTALL) playNow(); return; }
