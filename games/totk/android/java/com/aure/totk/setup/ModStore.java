@@ -128,7 +128,7 @@ final class ModStore {
     }
     boolean delete(Mod mod) throws IOException {
         String folder = mod.error.isEmpty() ? mod.id : ModFiles.string(mod.data, "quarantinedFolder"); ModFiles.path(folder); if (folder.contains("/")) throw new IOException("Invalid quarantine folder");
-        File from = ModFiles.child(root, folder), tombstone = new File(root, ".deleting-" + ModFiles.newId()); ModFiles.move(from, tombstone);
+        File from = new File(root, folder), tombstone = new File(root, ".deleting-" + ModFiles.newId()); ModFiles.move(from, tombstone);
         Files.deleteIfExists(new File(root, "active.txt").toPath()); ModFiles.syncDir(root);
         try { ModFiles.delete(tombstone); return true; } catch (IOException pending) { return false; }
     }

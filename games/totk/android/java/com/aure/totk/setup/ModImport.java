@@ -13,6 +13,11 @@ final class ModImport {
     static final int MAX_FILES = 200_000, MAX_ENTRIES = 800_000, MAX_DEPTH = 32, MAX_PATH = 4095;
     static final long MAX_BYTES = 64L << 30, MIN_FREE = 256L << 20;
     static boolean junk(String name) { return name.startsWith(".") || name.equals("__MACOSX") || name.equalsIgnoreCase("desktop.ini") || name.equalsIgnoreCase("Thumbs.db"); }
+    static boolean required(String path) {
+        String p = path.toLowerCase(Locale.ROOT);
+        return p.endsWith(".tkcl") || p.contains("/cheats/") || p.startsWith("cheats/") || p.endsWith(".tkch") || p.endsWith(".nso") || p.endsWith(".npdm")
+                || p.endsWith(".dll") || p.endsWith(".exe") || p.endsWith(".sh") || p.endsWith(".bat") || p.endsWith(".so") || p.endsWith(".nro");
+    }
     static final class Entry {
         final String path, sha; final long bytes;
         Entry(String path, String sha, long bytes) { this.path = path; this.sha = sha; this.bytes = bytes; }
@@ -39,6 +44,10 @@ final class ModImport {
             if (++count > MAX_ENTRIES) throw new ModFiles.Invalid("too_many", "More than " + MAX_ENTRIES + " entries");
             if (!entries.add(path)) throw new ModFiles.Invalid("duplicate", path);
             String[] parts = path.split("/");
+            for (int i = 0; i < parts.length; i++) if (parts[i].equalsIgnoreCase("romfs") || parts[i].equalsIgnoreCase("exefs")) {
+                if (parts.length - i - 2 > MAX_DEPTH) throw new ModFiles.Invalid("bad_path", "Content depth exceeds 32: " + path);
+                break;
+            }
             for (int i = 1; i < parts.length; i++) {
                 String parent = String.join("/", Arrays.copyOf(parts, i));
                 if (outputs.contains(parent)) throw new ModFiles.Invalid("collision", parent);
@@ -51,6 +60,8 @@ final class ModImport {
         void directory(String path) throws IOException { entry(path, true); }
         private boolean wanted(String path) {
             String[] parts = path.split("/");
+            String lower = path.toLowerCase(Locale.ROOT);
+            if (lower.endsWith(".exe") || lower.endsWith(".dll") || lower.endsWith(".sh") || lower.endsWith(".bat") || lower.endsWith(".so")) return false;
             for (String part : parts) if (junk(part)) return false;
             for (int i = 0; i < parts.length - 1; i++) if (parts[i].equalsIgnoreCase("romfs") || parts[i].equalsIgnoreCase("exefs") || parts[i].equals("exefs_patches")) return true;
             String name = parts[parts.length - 1];
@@ -80,7 +91,7 @@ final class ModImport {
             path = entry(path, false);
             boolean take = wanted(path);
             if (take && files.size() == MAX_FILES) throw new ModFiles.Invalid("too_many", "More than " + MAX_FILES + " files");
-            if (!take) { ignored++; if (unsupported.size() < 500 && !Arrays.stream(path.split("/")).anyMatch(ModImport::junk)) unsupported.add(path); }
+            if (!take) { ignored++; if (unsupported.size() < 500 && required(path) && !Arrays.stream(path.split("/")).anyMatch(ModImport::junk)) unsupported.add(path); }
             File target = take ? ModFiles.child(raw, canonical(path)) : null;
             if (take) { ModFiles.mkdir(target.getParentFile()); space(); }
             MessageDigest sha = ModFiles.digest(); CRC32 crc = new CRC32(); long size = 0;
@@ -106,7 +117,7 @@ final class ModImport {
     static boolean metadata(String path) { return path.endsWith(".json") || path.endsWith(".tkproj"); }
     static boolean patch(String path) { String p = path.toLowerCase(Locale.ROOT); return p.endsWith(".ips") || p.endsWith(".ips32") || p.endsWith(".pchtxt"); }
     static String canonical(String path) {
-        String[] parts = path.split("/"); for (int i = 0; i < parts.length; i++) if (parts[i].equalsIgnoreCase("romfs") || parts[i].equalsIgnoreCase("exefs")) parts[i] = parts[i].toLowerCase(Locale.ROOT);
+        String[] parts = path.split("/"); for (int i = 0; i < parts.length; i++) if (parts[i].equalsIgnoreCase("romfs") || parts[i].equalsIgnoreCase("exefs")) { parts[i] = parts[i].toLowerCase(Locale.ROOT); break; }
         return String.join("/", parts);
     }
     static void addTree(Session session, File root, boolean selectedRomfs) throws IOException {
@@ -115,7 +126,7 @@ final class ModImport {
     static void addTree(Session session, File root, boolean selectedRomfs, boolean legacyLinks) throws IOException {
         if (Files.isSymbolicLink(root.toPath())) throw new ModFiles.Invalid("link", root.toString());
         Files.walkFileTree(root.toPath(), new SimpleFileVisitor<Path>() {
-            private String relative(Path path) { String p = root.toPath().relativize(path).toString().replace(File.separatorChar, '/'); return selectedRomfs ? "romfs/" + p : p; }
+            private String relative(Path path) { String p = root.toPath().relativize(path).toString().replace(File.separatorChar, '/'); return selectedRomfs ? "romfs/" + p : root.getName().equalsIgnoreCase("exefs") ? "exefs/" + p : p; }
             @Override public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
                 session.cancel.check(); if (!dir.equals(root.toPath())) session.directory(relative(dir)); return FileVisitResult.CONTINUE;
             }
@@ -133,7 +144,10 @@ final class ModImport {
     static void addZip(Session session, InputStream source) throws IOException {
         File archive = new File(session.staging, "source.zip");
         try {
-            try (InputStream in = source; FileOutputStream out = new FileOutputStream(archive)) {
+            try (BufferedInputStream in = new BufferedInputStream(source); FileOutputStream out = new FileOutputStream(archive)) {
+                in.mark(4); byte[] magic = in.readNBytes(4); in.reset();
+                if (Arrays.equals(magic, new byte[]{'T', 'K', 'P', 'K'})) throw new ModFiles.Invalid("tkcl", "Native changelogs are not full files. Export full-file output or obtain a source folder/ZIP.");
+                if (magic.length != 4 || magic[0] != 'P' || magic[1] != 'K' || magic[2] != 3 && magic[2] != 5 || magic[3] != 4 && magic[3] != 6) throw new ModFiles.Invalid("bad_zip", "Not a ZIP archive");
                 session.cancel.attach(in); long size = 0;
                 for (int n; (n = in.read(session.buffer)) != -1;) { session.cancel.check(); size += n; if (size > MAX_BYTES) throw new ModFiles.Invalid("too_big", "Archive exceeds 64 GiB"); session.space(); out.write(session.buffer, 0, n); session.progress.update("Reading archive", size, 0, session.source); }
             } finally { session.cancel.attach(null); }

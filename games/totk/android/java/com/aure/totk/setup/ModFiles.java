@@ -23,6 +23,7 @@ final class ModFiles {
         private volatile Closeable stream;
         private volatile Runnable signal;
         void check() throws IOException { if (cancelled) throw new Invalid("cancelled", "The previous catalog is unchanged"); }
+        boolean cancelled() { return cancelled; }
         void attach(Closeable value) throws IOException { stream = value; if (cancelled && value != null) value.close(); check(); }
         void signal(Runnable value) { signal = value; if (cancelled && value != null) value.run(); }
         void cancel() { cancelled = true; Runnable s = signal; if (s != null) s.run(); Closeable in = stream; if (in != null) try { in.close(); } catch (IOException ignored) { } }
