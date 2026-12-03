@@ -138,6 +138,23 @@ ones (`assets/expected-v1.4.3.json`). Vulkan driver: `<game>/driver.so` (copied 
 driver. A `shaders/v143/seed.vkpack` selects the indexed seed IO (`TOTK_VK_SEED_IO=1`). Developer builds fill the same
 folder over USB with `install_app.sh data` (install.json goes last). The rest of this file is the development history.
 
+## Mods
+
+Home and Game data open **Mods** for TotK 1.4.3: import a folder/ZIP of complete RomFS files and
+validated main IPS/IPS32/pchtxt patches, review options, enable individual mods, change order or delete.
+All changes apply next start and require the game to be closed. **Options** and **Change order**
+use Save/Cancel drafts; the highest mod wins whole-file duplicates, while overlapping code writes
+and protected built-ins block launch. Every Play path validates the selected set again.
+
+Existing installs may need **Prepare code-patch safety** with their original setup game-file picks;
+RomFS-only mods and vanilla do not. **Start without mods once** preserves the desired configuration
+and keeps built-in port features. Mods move/delete with game data; saves are shared and are not
+rolled back when a mod is disabled. Back them up in **Saves**. Native `.tkcl` packages and executable
+modules are unsupported; use plain full-file exports. See the [player mod guide](../../../docs/mods.md)
+for layouts, supported options, built-in Graphics controls, conflicts and recovery.
+
+## Graphics driver
+
 *Game data → Graphics driver* accepts a bare ELF64 AArch64 `.so` or an AdrenoTools Turnip `.zip`, detected by content.
 `DriverImport.java` stages a bounded archive privately, reads `meta.json` (up to 64 KiB) and selects its exact
 `libraryName` entry (including nested paths); without metadata exactly one `.so` is required. Other entries are
