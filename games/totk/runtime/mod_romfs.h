@@ -1,0 +1,46 @@
+/* Shared managed-root syntax, protected paths and priority resolution. */
+#pragma once
+#include "mod_plan.h"
+#include <inttypes.h>
+typedef struct {char *path,*sha,*original;uint64_t size;} ModRomfsRow;
+static inline const char *mods_romfs_protected(const char *path) {
+    if(!strcmp(path,"System/HeapSize/Product.Nin_NX_NVN.HeapDef.byml.zs"))return "native output/scene HeapDef";
+    if(!strcmp(path,"Pack/Bootup.Nin_NX_NVN.pack.zs"))return "native DRS Bootup";
+    if(!strcmp(path,"UI/LayoutArchive/Common.Product.140.Nin_NX_NVN.blarc.zs"))return "native UI layout";
+    if(!strcmp(path,"Event/EventFlow/DmF_SY_GameOver.bfevfl.zs"))return "native game-over flow";
+    return NULL;
+}
+static inline const char *mods_romfs_row(char *line,ModRomfsRow *row) {
+    size_t len=strlen(line);if(!len||line[len-1]!='\n')return "manifest line is truncated or too long";
+    line[--len]=0;if(len&&line[len-1]=='\r')return "manifest must use LF";
+    char *f[5];if(mods_fields(line,f,5)!=4||!mods_path_ok(f[0]))return "malformed manifest path/fields";
+    if(!*f[1]||strspn(f[1],"0123456789")!=strlen(f[1]))return "invalid manifest size";
+    errno=0;char *end;unsigned long long size=strtoull(f[1],&end,10);
+    if(errno||*end||size>(64ull<<30))return "manifest size out of bounds";
+    uint8_t hash[32];if(strlen(f[2])!=64||!mods_unhex(f[2],64,hash,32)||
+       (strcmp(f[3],"-")&&(strlen(f[3])!=64||!mods_unhex(f[3],64,hash,32))))return "invalid manifest digest";
+    *row=(ModRomfsRow){f[0],f[2],f[3],size};return NULL;
+}
+typedef struct {const char *path,*owner;size_t root,slot;} ModFileChoice;
+static inline int mods_choice_order(const void *a,const void *b) {
+    const ModFileChoice *x=a,*y=b;int c=strcmp(x->path,y->path);return c?c:x->root<y->root?-1:x->root>y->root;
+}
+static inline size_t mods_choice_lower(const ModFileChoice *v,size_t n,const char *s) {
+    size_t lo=0,hi=n;while(lo<hi){size_t m=lo+(hi-lo)/2;if(strcmp(v[m].path,s)<0)lo=m+1;else hi=m;}return lo;
+}
+/* Sorted path runs choose a stable first root. A file at any parent component is
+ * a blocking layout conflict, including when another name sorts between them. */
+static inline const char *mods_choices_sort(ModFileChoice *v,size_t n,ModError *e) {
+    qsort(v,n,sizeof *v,mods_choice_order);
+    for(size_t i=0;i<n;i++) {
+        const char *owner=mods_romfs_protected(v[i].path);
+        if(owner){*e=(ModError){.code="romfs_builtin",.mod_id=v[i].owner,.file=v[i].path,.owner=owner,.message="game file is reserved by a native built-in (also when disabled)"};return e->message;}
+        if(i&&!strcmp(v[i].path,v[i-1].path)&&v[i].root==v[i-1].root){*e=(ModError){.code="romfs_duplicate",.mod_id=v[i].owner,.file=v[i].path,.owner=v[i-1].owner,.message="duplicate path in one root"};return e->message;}
+        char parent[4096];strcpy(parent,v[i].path);
+        for(char *p=parent;(p=strchr(p,'/'))!=NULL;p++) {
+            *p=0;size_t k=mods_choice_lower(v,n,parent);int found=k<n&&!strcmp(v[k].path,parent);*p='/';
+            if(found){*e=(ModError){.code="romfs_prefix",.mod_id=v[i].owner,.file=v[i].path,.owner=v[k].owner,.message="a selected file is also a parent directory"};return e->message;}
+        }
+    }
+    return NULL;
+}
