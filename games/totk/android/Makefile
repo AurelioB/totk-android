@@ -446,10 +446,10 @@ $(OUT)/fpsadaptivetest: $(TOTK)/runtime/test_fps_adaptive_runtime.c $(TOTK)/runt
 	@mkdir -p $(dir $@)
 	$(CC) $(HOSTTEST_FLAGS) -D_GNU_SOURCE -DGPU_VK -DTOTK_VK_TESTS -o $@ $(filter %.c,$^) -lm -lpthread
 fps60patchtest: $(OUT)/fps60patchtest
-$(OUT)/fps60patchtest: $(TOTK)/runtime/test_v143_fps60_patch_table.c $(TOTK)/runtime/game_patches_v143.c $(TOTK)/runtime/game_patches.h $(TOTK)/runtime/runtime.h
+$(OUT)/fps60patchtest: $(TOTK)/runtime/test_v143_fps60_patch_table.c $(TOTK)/runtime/game_patches_v143.c $(TOTK)/runtime/game_data.c $(TOTK)/android/gfx/host_test_support.c $(TOTK)/runtime/game_patches.h $(TOTK)/runtime/runtime.h
 	@mkdir -p $(dir $@)
 	$(CC) $(HOSTTEST_FLAGS) -DTOTK_GAME_V143=1 -I$(TOTK)/android/compat/include -include $(TOTK)/android/compat/include/darwin_compat.h \
-	  -I$(TOTK)/third_party/d2r_gfx/host -I$(TOTK)/runtime -o $@ $< -lm -lpthread
+	  -I$(TOTK)/third_party/d2r_gfx/host -I$(TOTK)/runtime -o $@ $< $(TOTK)/runtime/game_data.c $(TOTK)/android/gfx/host_test_support.c -lm -lpthread
 fpsautoscenetest: $(OUT)/fpsautoscenetest
 $(OUT)/fpsautoscenetest: $(TOTK)/android/gfx/test_fps_auto_scene.c $(TOTK)/android/gfx/fps_auto_scene.h $(TOTK)/android/gfx/fps_auto.h
 	@mkdir -p $(dir $@)
