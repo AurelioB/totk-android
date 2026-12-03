@@ -237,6 +237,9 @@ typedef struct { int (*companion)(void *user, SetupCtx *, const char *romfs_dir,
 char *setup_run_json(const char *request, size_t len, SetupProgressFn, void *user, atomic_int *cancel, const SetupPins *pins_override,
                      const SetupRunHooks *hooks);
 char *setup_inspect_json(const char *request, size_t len, const SetupPins *pins_override);
+char *setup_mods_preflight_json(const char *, size_t, const SetupPins *);
+char *setup_mods_prepare_json(const char *, size_t, SetupProgressFn, void *, atomic_int *);
+char *setup_mods_inspect_json(const char *, size_t);
 /* Moves the game data between volumes: {"from","to","privateDir","romfsPartBytes"} -> {"ok":true,"install":{..}} or a
    failure; the old copy is never changed. setup_remove_json deletes one folder's game data (the old copy, once the app
    has switched). hooks: host tests only (NULL on Android): phase() is called, unthrottled, as the move enters "copy",

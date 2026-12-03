@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -60,3 +61,30 @@ int main(int argc,char **argv) {
         with tempfile.TemporaryDirectory() as td:
             subprocess.run([os.environ['TOTK_SAFETY_CLI'], 'safety', str(original), td, PINS['android_rewritten_sha256']['main.patched.bin']], check=True)
             self.assertEqual(hashlib.sha256((Path(td) / 'mod-safety-v1.bin').read_bytes()).hexdigest(), PINS['android_mod_safety_sha256'])
+
+    @unittest.skipUnless(os.environ.get('TOTK_SAFETY_CLI') and os.environ.get('TOTK_REF_WORK'), 'set TOTK_SAFETY_CLI and TOTK_REF_WORK for host metadata parity')
+    def test_host_metadata_writer_preserves_table_pin_and_emits_sidecar(self):
+        ref = Path(os.environ['TOTK_REF_WORK'])
+        # Hardlink the large immutable inputs on their own filesystem, never copy them.
+        with tempfile.TemporaryDirectory(dir=ref.parent) as td:
+            work = Path(td)
+            rewritten = work / 'rewritten'
+            rewritten.mkdir()
+            hashes = {'extracted/v143/exefs/main': PINS['exefs_sha256']['main']}
+            for name in ('main', 'subsdk0', 'sdk'):
+                image = rewritten / f'{name}.patched.bin'
+                os.link(ref / 'rewritten-android/v143' / image.name, image)
+                hashes[str(image)] = PINS['android_rewritten_sha256'][image.name]
+                for kind in ('fixups', 'gates'):
+                    filename = f'{name}.{kind}.tsv'
+                    shutil.copyfile(ref / 'rewritten-android/v143' / filename, rewritten / filename)
+            report = work / 'report.json'
+            report.write_text(json.dumps({'status': 'pass', 'rom_version': 'v143', 'module_file_sha256': hashes}))
+            output = work / 'game-data'
+            subprocess.run(['python3', str(ROOT / 'games/totk/scripts/prepare_runtime.py'), '--version', 'v143',
+                            '--rewritten', str(rewritten), '--report', str(report), '--out', str(output),
+                            '--exefs', str(ref / 'extracted/v143/exefs'), '--mod-safety-emitter', os.environ['TOTK_SAFETY_CLI']], check=True, capture_output=True)
+            self.assertEqual(hashlib.sha256((output / 'runtime-tables.bin').read_bytes()).hexdigest(), PINS['android_runtime_tables_sha256'])
+            self.assertEqual(hashlib.sha256((rewritten / 'mod-safety-v1.bin').read_bytes()).hexdigest(), PINS['android_mod_safety_sha256'])
+            for name in ('main', 'subsdk0', 'sdk'):
+                self.assertEqual(hashlib.sha256((rewritten / f'{name}.patched.bin').read_bytes()).hexdigest(), PINS['android_rewritten_sha256'][f'{name}.patched.bin'])

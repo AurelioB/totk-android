@@ -63,6 +63,8 @@ const char *runtime_game_sha256(const char *file, const char *key) {
 
 /* The frontend has installed settings before the first live use. This is only
  * called during startup, before guest threads exist; no frame-path locks. */
+static int mods_user_active;
+int runtime_mods_user_active(void) {return mods_user_active;}
 ModPlan *runtime_mods_plan(void) {
     static ModPlan plan;static int decided;
     if(!decided){
@@ -72,6 +74,8 @@ ModPlan *runtime_mods_plan(void) {
         ModError error={0};
         if(mods_plan_read(getenv("TOTK_MODS_PLAN"),1,host_sha256_hex,&plan,&error))runtime_mods_fail(&error);
         if(plan.managed)fprintf(stderr,"[mods] code=plan_ready revision=%s roots=%zu patches=%zu\n",plan.revision,plan.nroot,plan.npatch);
+        const char *dev=plan.managed?NULL:getenv("TOTK_PCHTXT");
+        mods_user_active=plan.count||(dev&&*dev&&strcmp(dev,"0"));
     }
     return &plan;
 }

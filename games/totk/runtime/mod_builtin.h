@@ -251,9 +251,10 @@ static inline const char *mods_builtin_owner(uint64_t a,uint64_t z,uint64_t text
     };
     for(size_t i=0;i<sizeof ranges/sizeof *ranges;i++)
         if(a<ranges[i].offset+ranges[i].length&&ranges[i].offset<a+z)return ranges[i].owner;
-    /* Every generated veneer/data slot is outside original initialized segments.
-     * Name ownership explicitly rather than reducing this to a generic range error. */
-    if((a>=text_end&&a<((text_end+0x3fff)&~0x3fffULL))||a>=file_size)
+    /* The shared text-tail arena ends at thermal-step's +916 +108.
+     * Do not mistake the rest of a host page for owned original rodata/data. */
+    uint64_t arena=(text_end+15)&~15ULL;
+    if((a<arena+1024&&arena<a+z)||a>=file_size)
         return "native generated veneers/data";
     return NULL;
 }

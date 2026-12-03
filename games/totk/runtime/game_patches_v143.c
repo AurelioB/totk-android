@@ -7,6 +7,7 @@
 #include "android_thermal.h"
 #include "world_survey.h"
 #include "mod_builtin.h"
+#include "mod_runtime.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,9 +30,12 @@
 typedef struct { uint64_t off; uint32_t replacement; } Patch;
 #define SITES(t) &(t)[0].off,sizeof (t)/sizeof *(t),sizeof *(t)
 
-/* Optional startup groups return -1/refused, 0/inactive or 1/applied. Guard
- * failures must not enter runtime_fail()/exit() after host libraries start. */
+/* Optional startup groups return -1/refused, 0/inactive or 1/applied on a
+ * vanilla launch. A modded launch must not continue after a built-in refusal. */
 static int patch_refuse(const char *name,const char *why){
+    if(runtime_mods_user_active()){
+        ModError error={.code="builtin_guard",.owner=name,.message=why};runtime_mods_fail(&error);
+    }
     fprintf(stderr,"[totk] 1.4.3 %s skipped: %s\n",name,why);return -1;
 }
 static int patch_module_valid(const Module *m){

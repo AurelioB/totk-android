@@ -9,6 +9,7 @@
 #include <unistd.h>
 #define MOD_PLAN_MAX (1u<<20)
 #define MOD_PLAN_ROOTS 1024u
+#define MOD_PLAN_ITEMS 16384u /* the 1 MiB text bound admits fewer valid records */
 #define MOD_PLAN_FILES 200000u
 typedef void (*ModDigest)(const void *,size_t,char out[65]);
 typedef struct {const char *code,*mod_id,*file,*owner,*message;uint64_t offset,length;} ModError;
@@ -43,6 +44,18 @@ static inline int mods_path_ok(const char *s) {
 static inline int mods_id_ok(const char *id) {
     size_t n=strlen(id);return n&&n<=40&&strspn(id,"abcdefghijklmnopqrstuvwxyz0123456789-")==n;
 }
+static inline int mods_stat_equal(const struct stat *a,const struct stat *b) {
+#if defined(__APPLE__)
+#define MOD_MTIM st_mtimespec
+#define MOD_CTIM st_ctimespec
+#else
+#define MOD_MTIM st_mtim
+#define MOD_CTIM st_ctim
+#endif
+    return a->st_dev==b->st_dev&&a->st_ino==b->st_ino&&a->st_size==b->st_size&&
+        a->MOD_MTIM.tv_sec==b->MOD_MTIM.tv_sec&&a->MOD_MTIM.tv_nsec==b->MOD_MTIM.tv_nsec&&
+        a->MOD_CTIM.tv_sec==b->MOD_CTIM.tv_sec&&a->MOD_CTIM.tv_nsec==b->MOD_CTIM.tv_nsec;
+}
 static inline int mods_openat(int root,const char *relative,int directory) {
     if(!mods_path_ok(relative)){errno=EINVAL;return -1;}
     char path[4096];strcpy(path,relative);int parent=dup(root);if(parent<0)return -1;
@@ -59,15 +72,14 @@ static inline int mods_read_fd(int fd,size_t max,uint8_t **bytes,size_t *size) {
     struct stat before,after;if(fstat(fd,&before)||!S_ISREG(before.st_mode)||before.st_size<0||(uint64_t)before.st_size>max)return -1;
     size_t n=(size_t)before.st_size;uint8_t *b=malloc(n+1);if(!b)return -1;
     for(size_t p=0;p<n;) {ssize_t k=pread(fd,b+p,n-p,(off_t)p);if(k<0&&errno==EINTR)continue;if(k<=0){free(b);return -1;}p+=(size_t)k;}
-    if(fstat(fd,&after)||before.st_dev!=after.st_dev||before.st_ino!=after.st_ino||before.st_size!=after.st_size||
-       before.st_mtime!=after.st_mtime||before.st_ctime!=after.st_ctime){free(b);return -1;}
+    if(fstat(fd,&after)||!mods_stat_equal(&before,&after)){free(b);return -1;}
     b[n]=0;*bytes=b;*size=n;return 0;
 }
 static inline int mods_hash_fd(int fd,const char *expected,size_t max,ModDigest digest) {
     struct stat st,after;if(fstat(fd,&st)||!S_ISREG(st.st_mode)||st.st_size<0||(uint64_t)st.st_size>max)return 0;
     size_t n=(size_t)st.st_size;void *p=n?mmap(NULL,n,PROT_READ,MAP_PRIVATE,fd,0):NULL;if(n&&p==MAP_FAILED)return 0;
     char hex[65];digest(p,n,hex);if(n)munmap(p,n);
-    return !strcmp(hex,expected)&&!fstat(fd,&after)&&st.st_size==after.st_size&&st.st_mtime==after.st_mtime&&st.st_ctime==after.st_ctime;
+    return !strcmp(hex,expected)&&!fstat(fd,&after)&&mods_stat_equal(&st,&after);
 }
 static inline void mods_plan_free(ModPlan *p) {
     for(size_t i=0;i<p->count;i++){if(p->items[i].fd>=0)close(p->items[i].fd);free(p->items[i].bytes);}
@@ -89,20 +101,23 @@ static inline const char *mods_plan_read(const char *path,int missing_ok,ModDige
     p->rootfd=open(parent,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);if(p->rootfd<0)return mods_error(e,"plan_io",NULL,"cannot open launch plan directory");
     char *line=p->text,*end=strchr(line,'\n');*end=0;char *f[7];uint8_t dummy[32];
     if(mods_fields(line,f,7)!=4||strcmp(f[0],"TOTKMODS1")||strcmp(f[1],"0100F2C0115B6000")||strcmp(f[2],"1.4.3")||strlen(f[3])!=64||!mods_unhex(f[3],64,dummy,32))return mods_error(e,"plan_header",NULL,"invalid launch plan title/version/revision");
-    strcpy(p->revision,f[3]);p->items=calloc(MOD_PLAN_ROOTS,sizeof *p->items);if(!p->items)return mods_error(e,"memory",NULL,"out of memory");
-    unsigned mods=0;
+    strcpy(p->revision,f[3]);size_t itemcap=0;for(char *s=end+1;*s;s++)itemcap+=*s=='\n';
+    if(itemcap>MOD_PLAN_ITEMS)return mods_error(e,"plan_limit",NULL,"too many launch records");
+    if(!itemcap)return NULL;
+    p->items=calloc(itemcap,sizeof *p->items);if(!p->items)return mods_error(e,"memory",NULL,"out of memory");
+    unsigned mods=0;const char *ids[256];
     for(line=end+1;*line;line=end+1) {
-        end=strchr(line,'\n');*end=0;if((size_t)(end-line)>8192||p->count==MOD_PLAN_ROOTS)return mods_error(e,"plan_limit",NULL,"too many or oversized launch records");
+        end=strchr(line,'\n');*end=0;if((size_t)(end-line)>8192||p->count==itemcap)return mods_error(e,"plan_limit",NULL,"too many or oversized launch records");
         unsigned nf=mods_fields(line,f,7);int patch=!strcmp(f[0],"patch");
         if((patch?nf!=6:nf!=4)||(!patch&&strcmp(f[0],"romfs")))return mods_error(e,"plan_record",NULL,"unknown/malformed launch record");
         ModPlanItem *it=&p->items[p->count++];*it=(ModPlanItem){.fd=-1,.patch=patch,.id=f[1],.path=f[2],.digest=f[3],.format=patch?f[4]:NULL,.build=patch?f[5]:NULL};
         if(!mods_id_ok(it->id)||!mods_path_ok(it->path)||strncmp(it->path,it->id,strlen(it->id))||it->path[strlen(it->id)]!='/')return mods_error(e,"plan_path",it,"payload path escapes its mod ID");
         if(strlen(it->digest)!=64||!mods_unhex(it->digest,64,dummy,32))return mods_error(e,"plan_digest",it,"invalid payload digest");
         if(patch&&((strcmp(it->format,"ips")&&strcmp(it->format,"ips32")&&strcmp(it->format,"pchtxt"))||!mods_build_id(it->build,dummy)))return mods_error(e,"patch_identity",it,"unsupported patch format or incomplete build ID");
-        int seen=0;for(size_t k=0;k+1<p->count;k++)if(!strcmp(p->items[k].id,it->id)){seen=1;break;}
-        if(!seen&&++mods>256)return mods_error(e,"plan_limit",it,"more than 256 mods");
+        unsigned at=0;while(at<mods&&strcmp(ids[at],it->id))at++;
+        if(at==mods){if(mods==256)return mods_error(e,"plan_limit",it,"more than 256 mods");ids[mods++]=it->id;}
         it->fd=mods_openat(p->rootfd,it->path,!patch);if(it->fd<0)return mods_error(e,"payload_io",it,"selected payload missing or unsafe symlink/component");
-        if(!patch){int mf=mods_openat(it->fd,"manifest.tsv",0);int ok=mf>=0&&mods_hash_fd(mf,it->digest,1u<<30,hash);if(mf>=0)close(mf);if(!ok)return mods_error(e,"manifest_digest",it,"selected manifest missing or changed");p->nroot++;}
+        if(!patch){int mf=mods_openat(it->fd,"manifest.tsv",0);int ok=mf>=0&&mods_hash_fd(mf,it->digest,1u<<30,hash);if(mf>=0)close(mf);if(!ok)return mods_error(e,"manifest_digest",it,"selected manifest missing or changed");if(++p->nroot>MOD_PLAN_ROOTS)return mods_error(e,"plan_limit",it,"more than 1024 content roots");}
         else p->npatch++;
     }
     return NULL;
