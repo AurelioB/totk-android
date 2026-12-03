@@ -272,7 +272,7 @@ final class ModPackage implements Closeable {
         }
         File plan = new File(session.staging, "candidate.txt"); ModFiles.atomic(plan, text);
         Map<String, Object> result = store.nativeApi.preflight(store.game, plan);
-        if ("missing".equals(result.get("safety")) || "stale".equals(result.get("safety"))) { store.nativeApi.prepare(store.game, cancel, progress); cancel.check(); result = store.nativeApi.preflight(store.game, plan); }
+        if (ModStore.needsSafety(result)) { store.nativeApi.prepare(store.game, cancel, progress); cancel.check(); result = store.nativeApi.preflight(store.game, plan); }
         return result;
     }
     void install(ModFiles.Cancel cancel, ModFiles.Progress progress, boolean filesOnly) throws IOException {

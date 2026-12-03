@@ -62,7 +62,7 @@ class NativeSetup {
    Map<String,Object> request=ModFiles.object(ModFiles.parse(s));ModBoundaryProbe.require(!request.containsKey("stages")&&!request.containsKey("fonts")&&!request.containsKey("shaderList"),"ordinary setup work requested");
    Map<String,Object> inputs=ModFiles.object(request.get("inputs"));ModBoundaryProbe.require(!inputs.containsKey("romfs"),"RomFS leaked to safety JNI");
    for(Object value:inputs.values()) {List<?> entries=value instanceof List?(List<?>)value:List.of(value);for(Object entry:entries){int fd=(int)ModFiles.number(ModFiles.object(entry),"fd");ModBoundaryProbe.borrowed.add(fd);ModBoundaryProbe.require(java.nio.file.Files.readString(java.nio.file.Path.of("/proc/self/fd/"+fd)).equals("original"),"borrowed descriptor was closed before JNI");}}
-   listener.onProgress("main",1,1,"done");if(ModBoundaryProbe.linkage)throw new UnsatisfiedLinkError("double");return ModBoundaryProbe.refuse?"{\"ok\":false}":"{\"ok\":true}";
+   listener.onProgress("main",1,1,"done");if(ModBoundaryProbe.linkage)throw new UnsatisfiedLinkError("double");return ModBoundaryProbe.refuse?"{\"ok\":false,\"errors\":[{\"code\":\"missing_input\"}],\"safety\":\"missing\",\"path\":\"\"}":"{\"ok\":true,\"errors\":[],\"safety\":\"ok\",\"path\":\"sidecar\"}";
   }catch(IOException e){throw new java.io.UncheckedIOException(e);}
  }
 }''',
@@ -92,7 +92,7 @@ public class ModBoundaryProbe {
   if(mode.equals("cancel-input"))context.resolver.onOpen=cancel::cancel;
   boolean success=false;
   try {new ModNative(context).prepare(game,cancel,(p,b,n,d)->{if(mode.equals("cancel-native"))cancel.cancel();});success=true;}
-  catch(IOException expected){require(!mode.equals("exefs")&&!mode.equals("containers"),expected.toString());}
+  catch(IOException expected){require(!mode.equals("exefs")&&!mode.equals("containers"),expected.toString());if(mode.equals("refused"))require(expected instanceof ModFiles.Invalid&&((ModFiles.Invalid)expected).code.equals("safety_inputs"),"native missing_input did not reopen setup picks");}
   require(success==(mode.equals("exefs")||mode.equals("containers")),"incorrect preparation outcome");
   if(mode.equals("missing")||mode.equals("revoked")||mode.equals("cancel-before")||mode.equals("cancel-input"))require(!initialized&&nativeCalls==0,"missing/cancelled picks touched native library");else require(nativeCalls==1&&!borrowed.isEmpty(),"safety JNI was not reached");
   require(!context.resolver.opened.contains("never-open-romfs"),"irrelevant RomFS input opened");for(int fd:borrowed)require(!Files.exists(Path.of("/proc/self/fd/"+fd)),"borrowed descriptor leaked after JNI");if(mode.equals("cancel-native"))require(cancelCalls==1,"cancellation did not reach native");

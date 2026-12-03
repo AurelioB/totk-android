@@ -26,8 +26,13 @@ final class ModNative implements ModStore.Native {
             Map<String, Object> result = response(NativeSetup.modsPrepareSafety(opened.request.toString(),
                     (stage, done, total, detail) -> progress.update(Strings.MODS_SAFETY_PREPARING, done, 0, detail)));
             cancel.check();
-            if (!Boolean.TRUE.equals(result.get("ok"))) throw new ModFiles.Invalid("missing_input".equals(result.get("code")) ? "safety_inputs" : "safety",
-                    Strings.MODS_SAFETY_INPUTS_HINT + "\n" + ModFiles.json(result));
+            if (!Boolean.TRUE.equals(result.get("ok"))) {
+                boolean missingInput = false;
+                for (Object error : ModFiles.list(result.get("errors")))
+                    missingInput |= "missing_input".equals(ModFiles.string(ModFiles.object(error), "code"));
+                throw new ModFiles.Invalid(missingInput ? "safety_inputs" : "safety",
+                        Strings.MODS_SAFETY_INPUTS_HINT + "\n" + ModFiles.json(result));
+            }
         } catch (org.json.JSONException malformed) { throw new IOException("Could not open the original setup inputs", malformed); }
         catch (LinkageError unavailable) { throw new IOException("Code-patch preparation library is unavailable", unavailable); }
         finally { cancel.signal(null); }

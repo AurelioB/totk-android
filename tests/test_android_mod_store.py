@@ -163,6 +163,23 @@ public class ModStoreProbe {
       api.accept=true; String desired=ModFiles.json(store.load().get(0).data); store.publish(true,new ModFiles.Cancel(),progress);
       require(Files.readAllLines(new File(store.root,"active.txt").toPath()).size()==1,"vanilla has payload"); require(ModFiles.json(store.load().get(0).data).equals(desired),"vanilla changed settings"); break;
     }
+    case "safety": {
+      Api missing = new Api() {
+        public Map<String,Object> preflight(File game,File plan)throws IOException {
+          boolean patches=Files.readString(plan.toPath()).contains("\npatch\t");
+          boolean blocked=patches&&prepared==0;
+          return ModFiles.map("ok",!blocked,"safety",prepared==0?"missing":"ok","errors",blocked?List.of(ModFiles.map("code","safety_missing")):List.of());
+        }
+      };
+      store=new ModStore(game,missing);
+      install(store,"files");store.publish(false,new ModFiles.Cancel(),progress);
+      require(missing.prepared==0,"RomFS-only import/start required original setup picks");
+      try(ModPackage p=pack(store,"code",new String[][]{{"exefs/"+"a".repeat(64)+".ips","PATCH"}})) {p.install(new ModFiles.Cancel(),progress,false);}
+      require(missing.prepared==1,"selected code did not prepare missing safety");
+      store.publish(false,new ModFiles.Cancel(),progress);require(missing.prepared==1,"valid safety prepared again");
+      store.publish(true,new ModFiles.Cancel(),progress);require(missing.prepared==1,"vanilla prepared code metadata");
+      break;
+    }
     case "migration": {
       File legacy=new File(store.root,"romfs"); legacy.mkdirs(); Files.writeString(new File(legacy,"added").toPath(),"legacy");
       File nested=new File(store.root,"notes/deep");nested.mkdirs();Files.writeString(new File(nested,"keep.txt").toPath(),"keep");Object inode=Files.getAttribute(new File(legacy,"added").toPath(),"unix:ino");
@@ -214,7 +231,7 @@ class ModStoreTests(unittest.TestCase):
                        check=True, text=True, timeout=30)
 
     def test_catalog_options_recovery_and_launch(self):
-        for mode in ('catalog', 'journal', 'options', 'priority', 'refusals', 'variants', 'common-variants', 'declaration-edges', 'split-seam', 'multi-journal', 'migration-rollback', 'cleanup-pending', 'preflight', 'quarantine', 'migration', 'replace', 'launch'):
+        for mode in ('catalog', 'journal', 'options', 'priority', 'refusals', 'variants', 'common-variants', 'declaration-edges', 'split-seam', 'multi-journal', 'migration-rollback', 'cleanup-pending', 'preflight', 'safety', 'quarantine', 'migration', 'replace', 'launch'):
             with self.subTest(mode=mode):
                 case = tempfile.mkdtemp(dir=self.work)
                 result = subprocess.run(['java', *JAVA_FLAGS, '-cp', str(self.classes), 'com.aure.totk.setup.ModStoreProbe', mode, case],

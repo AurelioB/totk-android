@@ -206,10 +206,17 @@ final class ModStore {
         try { ModFiles.atomic(candidate, plan(snapshot, false)); return nativeApi.preflight(game, candidate); }
         finally { Files.deleteIfExists(candidate.toPath()); }
     }
+    static boolean needsSafety(Map<String, Object> result) throws IOException {
+        for (Object error : ModFiles.list(result.get("errors"))) {
+            String code = ModFiles.string(ModFiles.object(error), "code");
+            if (code.equals("safety_missing") || code.equals("safety_stale")) return true;
+        }
+        return false;
+    }
     Map<String, Object> preflight(List<Mod> mods, boolean vanilla, ModFiles.Cancel cancel, ModFiles.Progress progress) throws IOException {
         ModFiles.mkdir(root); File candidate = new File(root, ".candidate.txt");
         try { ModFiles.atomic(candidate, plan(mods, vanilla)); Map<String, Object> result = nativeApi.preflight(game, candidate);
-            if (!vanilla && ("missing".equals(result.get("safety")) || "stale".equals(result.get("safety")))) { nativeApi.prepare(game, cancel, progress); cancel.check(); result = nativeApi.preflight(game, candidate); }
+            if (!vanilla && needsSafety(result)) { nativeApi.prepare(game, cancel, progress); cancel.check(); result = nativeApi.preflight(game, candidate); }
             return result;
         } finally { Files.deleteIfExists(candidate.toPath()); }
     }
