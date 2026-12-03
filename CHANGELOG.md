@@ -3,27 +3,29 @@
 All notable changes to TotK Native for Android (`com.aure.totk`). The app follows [semantic versioning](https://semver.org);
 the game version it runs is shown separately. versionCode = major × 10000 + minor × 100 + patch.
 
-## Unreleased
+## 1.2.0 (versionCode 10200), game 1.4.3
+
+Released 2026-12-03.
 
 ### Graphics
-- Use an own-clock 30 fps producer with fixed presentation slots on the Duo's Snapdragon 7 Gen 4 class and the
-  Thor's Snapdragon 8 Gen 2 class, with frame generation off and latency “Fixed for 30 fps”. Duo Light30: >50 ms
-  frames/window 3.05 → 0.12 at about 30 fps. Elite, unknown chips and every other mode are unchanged.
-- Lock own-clock fixed-slot pacing to the measured display refresh by default, with an automatic margin that widens
-  after late frames and narrows again when quiet. A fixed 30.000 Hz clock drifted against the Thor's 60.07 Hz panel
-  (6.0% ~16.7 ms holds); with the lock the Thor's 30 fps holds fell to about 0.2% with all other metrics unchanged.
-  The Duo's 30 fps showed no regression and fewer late frames (20 → 5 and 3 → 1 per restart pair); 40 fps at a
+- Smooth 30 fps frame delivery on the Duo's Snapdragon 7 Gen 4 class and the Thor's Snapdragon 8 Gen 2 class,
+  with frame generation off and latency “Fixed for 30 fps”. In the Duo Light30 benchmark, frames over 50 ms
+  fell from 3.05 to 0.12 per measurement window at about 30 fps. Elite, unknown chips and every other mode are unchanged.
+- Match this 30 fps pacing to the measured display refresh by default, with an automatic timing margin that widens
+  after late frames and narrows again when quiet. A fixed 30.000 Hz clock drifted against the Thor's 60.07 Hz panel;
+  matching the refresh reduced short, roughly 16.7 ms frame holds from 6.0% to about 0.2%, with other metrics unchanged.
+  The Duo's 30 fps showed no regression and fewer late frames (20 → 5 and 3 → 1 in paired restarts); 40 fps at a
   verified 120 Hz was unchanged. 60 fps, Unlimited and frame generation keep their timing. Set
   `TOTK_UNCAPPED_DISPLAY_LOCK=0` in `totk.env` to disable the lock, or `TOTK_UNCAPPED_DISPLAY_LOCK_MARGIN=fixed`
-  to keep its original fixed lead. See the [frame-rate evidence and limits](games/totk/android/APP.md#frame-rate).
+  to keep its original fixed timing margin. See the [frame-rate evidence and limits](games/totk/android/APP.md#frame-rate).
 - At 40 fps with “Keep the GPU busy”, ask Android for clocks matching the 25 ms frame (22.5 ms target) instead of a
   60 fps frame (15 ms). Odin: 0.45 W less USB power, CPU/GPU peaks 1.6/1.75 °C lower, p95 31.0 → 28.6 ms, 40 fps
   unchanged; Thor unchanged. `TOTK_ADPF_PRODUCER_PERIOD=0` restores the old target.
 
 ### Developer tools
-- Add default-off `TOTK_PRESENT_SLACK_STATS=1` ordinary-AHB deadline-slack histograms using display0 API timelines.
-  Bounded lock-free snapshots and 300-apply summaries only; no pacing, transaction tagging or target changes.
-  Split unknown deadlines by snapshot/target failure reason, with 1/2/3+ refresh beyond-horizon counters.
+- Add default-off `TOTK_PRESENT_SLACK_STATS=1` timing diagnostics for ordinary Android hardware-buffer presentation.
+  Summarize time remaining before presentation deadlines every 300 updates, including why a deadline was unavailable.
+  This diagnostic does not change pacing or presentation targets.
 
 ## 1.1.0 (versionCode 10100), game 1.4.3
 

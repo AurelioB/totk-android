@@ -107,7 +107,7 @@ Set `TOTK_ROMFS_VERIFY=full` in `totk.env` to rehash the image and overlays.
 
 ## Versions and updates
 
-App versions and the supported game version are separate: app 1.1.0 still runs your game dump 1.4.3.
+App versions and the supported game version are separate: app 1.2.0 still runs your game dump 1.4.3.
 Install a newer APK **over the existing app**, never uninstall first: saves, imported game data and settings survive.
 Only an APK for the same package signed with the same key can update it.
 
@@ -276,7 +276,7 @@ passes the game's startup check, so that is for testing only.
 
 ## Versions
 
-The app has its own version (e.g. 1.1.0, semantic versioning); the game version it runs (1.4.3) is shown separately. The
+The app has its own version (e.g. 1.2.0, semantic versioning); the game version it runs (1.4.3) is shown separately. The
 Android version code grows with it: major × 10000 + minor × 100 + patch (1.0.0 is 10000, 1.2.3 would be 10203), so an
 update always installs over the previous release. Release APKs are signed with one release key (certificate SHA-256
 `a9e7a2a9fad6fdaede18c45a458e4555c0904658c9d7f4b74a73d9c83b67e2bf`); test builds signed with other keys cannot be
