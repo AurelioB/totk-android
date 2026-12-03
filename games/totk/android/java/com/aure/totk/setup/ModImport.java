@@ -123,7 +123,7 @@ final class ModImport {
     static boolean patch(String path) { String p = path.toLowerCase(Locale.ROOT); return p.endsWith(".ips") || p.endsWith(".ips32") || p.endsWith(".pchtxt"); }
     static int contentAt(String[] parts) {
         for (int i = 0; i < parts.length; i++) {
-            if (parts[i].equals("options") && i + 3 < parts.length) { i += 2; continue; }
+            if (parts[i].equals("options") && i + 1 < parts.length) { i += 2; continue; }
             if (parts[i].equalsIgnoreCase("romfs") || parts[i].equalsIgnoreCase("exefs")) return i;
         }
         return -1;
