@@ -4,6 +4,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from mod_local_host import sources as local_sources, JAVA_FLAGS
 
 ROOT = Path(__file__).resolve().parents[1]
 JAVA = ROOT / 'games/totk/android/java/com/aure/totk/setup'
@@ -18,6 +19,7 @@ public class ModStoreProbe {
    public void prepare(File game, ModFiles.Cancel c, ModFiles.Progress p) { prepared++; }
  }
  static final ModFiles.Progress progress=(p,b,f,d)->{};
+ static void cloneTree(File from,File to)throws Exception {try(java.util.stream.Stream<Path> paths=Files.walk(from.toPath())){for(Path path:(Iterable<Path>)paths::iterator){Path target=to.toPath().resolve(from.toPath().relativize(path));if(Files.isDirectory(path))Files.createDirectories(target);else Files.copy(path,target);}}}
  static void base(File game) throws Exception {
    File dir=new File(game,"extracted/v143/romfs"); dir.mkdirs(); Files.write(new File(dir,"romfs.bin").toPath(),new byte[]{4,5,6,7});
    byte[] path="Pack/original\0".getBytes(java.nio.charset.StandardCharsets.UTF_8);
@@ -83,6 +85,58 @@ public class ModStoreProbe {
       }
       try(ModPackage p=pack(store,"collection",new String[][]{{"load/0100F2C0115B6000/A/romfs/file","A"},{"load/0100F2C0115B6000/B/romfs/file","B"}})) { require(!p.ambiguous&&p.candidates.size()==2,"collection flattened"); } break;
     }
+    case "common-variants": {
+      try(ModPackage p=pack(store,"common",new String[][]{{"romfs/common","base"},{"A/romfs/shared","A"},{"B/romfs/shared","B"}})) {
+        p.asVariants();p.prepare(new ModFiles.Cancel(),progress);ModStore.Mod mod=p.candidates.get(0).mod;require(mod.roots().equals(List.of("base")),"common base incorrectly requires a variant");
+        Map<String,Object> group=ModFiles.object(mod.groups().get(0)),choice=ModFiles.object(ModFiles.list(group.get("options")).get(1));ModFiles.object(mod.data.get("chosenOptions")).put("variant",new ArrayList<>(List.of(choice.get("id"))));
+        require(mod.roots().equals(List.of(choice.get("root"),"base")),"common-base variant did not precede base");p.install(new ModFiles.Cancel(),progress,false);require(store.load().get(0).bytes()==6,"variant payload inventory lost");
+      }break;
+    }
+    case "declaration-edges": {
+      try(ModPackage p=pack(store,"romfs names",new String[][]{{"options/romfs/info.json","{\"Type\":\"SingleRequired\"}"},{"options/romfs/romfs/info.json","{\"IsDefaultSelected\":true}"},{"options/romfs/romfs/romfs/file","A"}})) {
+        p.install(new ModFiles.Cancel(),progress,false);ModStore.Mod mod=store.load().get(0);Map<String,Object> group=ModFiles.object(mod.groups().get(0));require(group.get("name").equals("romfs")&&ModFiles.object(ModFiles.list(group.get("options")).get(0)).get("name").equals("romfs"),"structural names ate group/choice");
+      }
+      for(String[][] entries:new String[][][]{
+        {{"romfs/base","A"},{"options/g/info.json","{}"}},
+        {{"options/g/a/romfs/a","A"},{"options/g/b/info.json","{}"}},
+        {{"options/g/info.json","{\"Type\":2,\"Type\":3}"},{"options/g/a/romfs/a","A"}},
+        {{"options/g/info.json","{\"Priority\":\"bad\"}"},{"options/g/a/romfs/a","A"}},
+        {{"options/g/info.json","{\"Type\":99}"},{"options/g/a/romfs/a","A"}},
+        {{"options/g/a/info.json","{\"IsDefaultSelected\":1}"},{"options/g/a/romfs/a","A"}}
+      }) {try {pack(store,"bad",entries);throw new AssertionError("invalid option metadata accepted");}catch(ModFiles.Invalid expected){}}
+      break;
+    }
+    case "split-seam": {
+      File dir=new File(game,"extracted/v143/romfs");Files.delete(new File(dir,"romfs.bin").toPath());Files.write(new File(dir,"romfs.bin.000").toPath(),new byte[]{4,5});Files.write(new File(dir,"romfs.bin.001").toPath(),new byte[]{6,7});
+      File index=new File(dir,"runtime-index.bin");byte[] bytes=Files.readAllBytes(index.toPath());ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).putLong(24,1).putLong(32,2);Files.write(index.toPath(),bytes);
+      try(ModBaseImage image=new ModBaseImage(game,new ModFiles.Cancel())) {require(image.original("Pack/original").equals(ModFiles.hex(ModFiles.digest().digest(new byte[]{5,6}))),"split seam hashed wrong bytes");require(image.original("absent").equals("-"),"added path did not stay added");}break;
+    }
+    case "multi-journal": {
+      for(int phase=0;phase<4;phase++) {
+        File child=new File(game,"phase"+phase);base(child);ModStore s=new ModStore(child,api);ModStore.Mod a=install(s,"A"),b=install(s,"B");
+        List<ModStore.Mod> changed=new ArrayList<>();for(ModStore.Mod original:List.of(a,b)){ModStore.Mod mod=original.copy();mod.data.put("name",mod.name()+" updated");mod.data.put("revision",2L);changed.add(mod);cloneTree(new File(s.root,mod.id),new File(s.root,".installing-"+mod.id));}
+        if(phase>=1)ModFiles.move(new File(s.root,a.id),new File(s.root,".old-"+a.id));
+        if(phase>=2)ModFiles.move(new File(s.root,".installing-"+a.id),new File(s.root,a.id));
+        if(phase>=3)ModFiles.atomic(new File(s.root,a.id+"/mod.json"),ModFiles.json(changed.get(0).data));
+        ModFiles.atomic(new File(s.root,".transaction.json"),ModFiles.json(ModFiles.map("committed",true,"installs",List.of(a.id,b.id),"records",List.of(changed.get(0).data,changed.get(1).data))));
+        s.recover();require(s.load().size()==2&&s.load().stream().allMatch(m->m.name().endsWith("updated")),"multi-record crash exposed partial state");require(s.cleanupPending().isEmpty(),"completed replacement left bytes");
+      }break;
+    }
+    case "migration-rollback": {
+      for(int phase=0;phase<5;phase++){
+        File child=new File(game,"phase"+phase);base(child);ModStore s=new ModStore(child,api);File legacy=new File(s.root,"romfs/file");legacy.getParentFile().mkdirs();Files.writeString(legacy.toPath(),"legacy");
+        String token=ModFiles.newId(),backup="v143.migrating-"+token,id=ModFiles.newId(),stage="v143/.installing-"+ModFiles.newId();
+        ModFiles.atomic(new File(child,"mods/.migration.json"),ModFiles.json(ModFiles.map("backup",backup,"committed",false,"managed",List.of())));ModFiles.move(s.root,new File(s.root.getParentFile(),backup));ModFiles.mkdir(s.root);
+        String[][] moves={{backup+"/romfs/file",stage+"/raw/romfs/file"},{stage+"/raw/romfs/file",stage+"/"+id+"/base/romfs/file"},{stage+"/"+id,"v143/.installing-"+id},{"v143/.installing-"+id,"v143/"+id}};StringBuilder log=new StringBuilder();
+        for(int i=0;i<4;i++){log.append(moves[i][0]).append('\t').append(moves[i][1]).append('\n');if(i<phase){File from=ModFiles.child(s.root.getParentFile(),moves[i][0]),to=ModFiles.child(s.root.getParentFile(),moves[i][1]);ModFiles.mkdir(to.getParentFile());ModFiles.move(from,to);}else break;}
+        log.append("torn intent");Files.writeString(new File(child,"mods/.migration-moves.tsv").toPath(),log.toString());s.recover();require(Files.readString(legacy.toPath()).equals("legacy")&&s.load().isEmpty(),"migration rollback lost renamed payload");
+      }break;
+    }
+    case "cleanup-pending": {
+      ModStore.Mod mod=install(store,"live");File deleting=new File(store.root,".deleting-"+ModFiles.newId()),old=new File(store.root,".old-"+mod.id);deleting.mkdirs();old.mkdirs();Files.writeString(new File(deleting,"retained").toPath(),"bytes");
+      require(new ModStore(game,api).cleanupPending().equals(new TreeSet<>(List.of(deleting.getName(),old.getName())).stream().toList()),"retained cleanup rows disappeared across reopening");require(store.load().size()==1&&!store.plan(store.load(),false).contains(".deleting"),"retained cleanup activated");
+      store.recover();require(store.cleanupPending().isEmpty()&&store.load().size()==1,"cleanup retry resurrected/retained removed content");break;
+    }
     case "launch": {
       install(store,"launch"); File files=new File(game,"private"); files.mkdirs(); int[] starts={0};
       ModLaunch.start(files,store,false,new ModFiles.Cancel(),progress,()->{},1,42,()-> {
@@ -111,9 +165,12 @@ public class ModStoreProbe {
     }
     case "migration": {
       File legacy=new File(store.root,"romfs"); legacy.mkdirs(); Files.writeString(new File(legacy,"added").toPath(),"legacy");
+      File nested=new File(store.root,"notes/deep");nested.mkdirs();Files.writeString(new File(nested,"keep.txt").toPath(),"keep");Object inode=Files.getAttribute(new File(legacy,"added").toPath(),"unix:ino");
       Files.writeString(new File(store.root,"readme.txt").toPath(),"attachment");
       store.migrate(new ModFiles.Cancel(),progress); require(!store.legacy()&&store.load().size()==1,"nested legacy not migrated");
       require(Files.readString(new File(store.root,store.load().get(0).id+"/base/romfs/added").toPath()).equals("legacy"),"legacy bytes lost");
+      require(Files.getAttribute(new File(store.root,store.load().get(0).id+"/base/romfs/added").toPath(),"unix:ino").equals(inode),"same-filesystem migration recopied payload");
+      File attachment=Arrays.stream(store.root.getParentFile().listFiles()).filter(f->f.getName().startsWith("legacy-attachments-")).findFirst().orElseThrow();require(new File(attachment,"notes/deep/keep.txt").isFile()&&!new File(attachment,"romfs/added").exists(),"attachments lost unrelated tree or retained payload alias");
       require(Arrays.stream(store.root.getParentFile().listFiles()).anyMatch(f->f.getName().startsWith("legacy-attachments-")&&new File(f,"readme.txt").isFile()),"unrelated attachment lost");
       File flat=new File(game,"flat"); base(flat); ModStore fs=new ModStore(flat,api); fs.root.mkdirs();
       Files.writeString(new File(fs.root,"added").toPath(),"flat");
@@ -152,15 +209,15 @@ class ModStoreTests(unittest.TestCase):
         cls.work = Path(cls.temp.name)
         probe = cls.work / 'ModStoreProbe.java'; probe.write_text(PROBE)
         cls.classes = cls.work / 'classes'
-        subprocess.run(['javac', '--release', '17', '-d', str(cls.classes), str(probe),
-                        *map(str, (JAVA / p for p in ('ModImport.java', 'ModFiles.java', 'ModStore.java', 'ModPackage.java', 'ModBaseImage.java', 'ModLaunch.java', 'SaveManager.java', 'Settings.java', 'GameLock.java')))],
+        subprocess.run(['javac', '--release', '17', '-d', str(cls.classes), str(probe), *local_sources(cls.work),
+                        *map(str, (JAVA / p for p in ('ModLocal.java', 'ModImport.java', 'ModFiles.java', 'ModStore.java', 'ModPackage.java', 'ModBaseImage.java', 'ModLaunch.java', 'SaveManager.java', 'Settings.java', 'GameLock.java')))],
                        check=True, text=True, timeout=30)
 
     def test_catalog_options_recovery_and_launch(self):
-        for mode in ('catalog', 'journal', 'options', 'priority', 'refusals', 'variants', 'preflight', 'quarantine', 'migration', 'replace', 'launch'):
+        for mode in ('catalog', 'journal', 'options', 'priority', 'refusals', 'variants', 'common-variants', 'declaration-edges', 'split-seam', 'multi-journal', 'migration-rollback', 'cleanup-pending', 'preflight', 'quarantine', 'migration', 'replace', 'launch'):
             with self.subTest(mode=mode):
                 case = tempfile.mkdtemp(dir=self.work)
-                result = subprocess.run(['java', '-cp', str(self.classes), 'com.aure.totk.setup.ModStoreProbe', mode, case],
+                result = subprocess.run(['java', *JAVA_FLAGS, '-cp', str(self.classes), 'com.aure.totk.setup.ModStoreProbe', mode, case],
                                         capture_output=True, text=True, timeout=15)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn('passed ' + mode, result.stdout)

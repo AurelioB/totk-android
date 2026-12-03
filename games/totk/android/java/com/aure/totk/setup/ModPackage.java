@@ -173,7 +173,7 @@ final class ModPackage implements Closeable {
                             if (patches.size() == 1024) throw new ModFiles.Invalid("patch_limit", "At most 1024 patch files per mod");
                             String local = source.getKey() + (rel.startsWith("exefs/") ? "/" + rel : "/exefs/" + rel); File from = ModFiles.child(session.raw, entry.path), to = ModFiles.child(target, local); ModFiles.mkdir(to.getParentFile());
                             Map<String, Object> inspected = store.nativeApi.inspect(store.game, from); inspected.put("path", local); inspected.put("sha256", entry.sha); inspected.put("bytes", entry.bytes); inspected.put("module", "main"); inspected.put("defaultSelected", false);
-                            if (!inspected.containsKey("errors")) inspected.put("errors", new ArrayList<>()); patches.add(inspected); ModFiles.movePayload(from, to); size += entry.bytes; count++;
+                            if (!inspected.containsKey("errors")) inspected.put("errors", new ArrayList<>()); patches.add(inspected); session.move(from, to); size += entry.bytes; count++;
                         }
                     }
                     if (!byPath.isEmpty()) {
@@ -186,7 +186,7 @@ final class ModPackage implements Closeable {
                             for (Map.Entry<String, ModImport.Entry> row : byPath.entrySet()) {
                                 cancel.check(); progress.update("Checking original files", bytes, (int) count, row.getKey()); ModImport.Entry entry = row.getValue();
                                 manifest.write(row.getKey() + "\t" + entry.bytes + "\t" + entry.sha + "\t" + base.original(row.getKey()) + "\n");
-                                File to = ModFiles.child(destination, row.getKey()); ModFiles.mkdir(to.getParentFile()); ModFiles.movePayload(ModFiles.child(session.raw, entry.path), to); bytes += entry.bytes; count++;
+                                File to = ModFiles.child(destination, row.getKey()); ModFiles.mkdir(to.getParentFile()); session.move(ModFiles.child(session.raw, entry.path), to); bytes += entry.bytes; count++;
                             }
                             manifest.flush(); stream.getFD().sync();
                         }
@@ -303,7 +303,8 @@ final class ModPackage implements Closeable {
         cancel.check(); progress.update("Installing", 0, 0, "Finishing the atomic catalog transaction");
         gate.check();
         // Cancellation past this point reports the actual committed result, never a false cancellation.
-        for (Candidate c : candidates) ModFiles.move(new File(session.staging, c.mod.id), new File(store.root, ".installing-" + c.mod.id));
+        for (Candidate c : candidates) session.move(new File(session.staging, c.mod.id), new File(store.root, ".installing-" + c.mod.id));
+        session.beforeCommit.check();
         store.transaction(added, ids);
     }
     @Override public void close() throws IOException { session.close(); }

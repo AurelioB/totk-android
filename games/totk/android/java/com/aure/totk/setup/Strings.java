@@ -69,6 +69,10 @@ final class Strings {
     static final String MODS_LEGACY_BODY = "Validate the old manifest or scan romfs, then import it as one mod. Existing managed mods remain. Unrelated legacy files are retained as non-active attachments.";
     static final String MODS_ATTACHMENTS = "Non-active legacy attachments", MODS_ATTACHMENT_HINT = "Retained at this game-folder path for export. These files never enter the active plan; remove them only after keeping anything you need.";
     static final String MODS_CLEANUP = "Removing legacy attachments";
+    static final String MODS_CLEANUP_PENDING = "Removed from activation · cleanup pending";
+    static final String MODS_CLEANUP_HINT = "Retained bytes are not active. Close the game and select to retry cleanup; this row stays until removal succeeds.";
+    static final String MODS_DRAFT_CONFLICTS = "Conflicts for these unsaved choices/order";
+    static final String MODS_EXPAND = "Show choices", MODS_COLLAPSE = "Hide choices";
     static final String MODS_CHANGING = "Changing mods";
     static final String MODS_CANCELLED = "Cancelled";
     static final String MODS_CLOSE_FIRST = "Close the game before changing mods";

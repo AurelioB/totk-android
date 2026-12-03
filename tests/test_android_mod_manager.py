@@ -5,6 +5,7 @@ import subprocess
 import tempfile
 import unittest
 from test_android_mod_store import PROBE as STORE_PROBE, JAVA
+from mod_local_host import sources as local_sources, JAVA_FLAGS
 
 STUBS = {
 'android/content/Context.java': '''package android.content; import java.io.File; public class Context {
@@ -40,7 +41,14 @@ public class ModManagerProbe {
   File game=new File(args[1]);ModStoreProbe.base(game);File files=new File(game,"private");files.mkdirs();Context c=new Context(game,files);
   ModStoreProbe.Api api=new ModStoreProbe.Api();ModManager.nativeApi=api;ModStore store=new ModStore(game,api);ModStore.Mod old=ModStoreProbe.install(store,"existing");
   try {
-   if(args[0].equals("provider")){
+   if(args[0].equals("draft")){
+    store.publish(false,new ModFiles.Cancel(),ModStoreProbe.progress);String active=java.nio.file.Files.readString(new File(store.root,"active.txt").toPath());int[] calls={0};
+    ModStoreProbe.Api draftApi=new ModStoreProbe.Api(){public Map<String,Object> preflight(File g,File p)throws IOException{calls[0]++;String text=java.nio.file.Files.readString(p.toPath());require(!text.contains("\nromfs\t"),"draft preflight used saved enable state");return ModFiles.map("ok",false,"safety","missing","errors",List.of());}};
+    ModManager.nativeApi=draftApi;ModStore.Mod snapshot=store.load().get(0).copy();snapshot.data.put("enabled",false);List<Map<String,Object>> results=new ArrayList<>();
+    ModManager.checkDraft(c,List.of(snapshot),()->true,results::add);flush();require(calls[0]==1&&results.size()==1&&results.get(0).get("safety").equals("missing")&&draftApi.prepared==0,"draft check prepared safety or missed native validation");
+    require(store.load().get(0).enabled()&&java.nio.file.Files.readString(new File(store.root,"active.txt").toPath()).equals(active)&&!new File(store.root,".candidate.txt").exists(),"draft validation published/mutated saved state");
+    snapshot.data.put("revision",0L);ModManager.checkDraft(c,List.of(snapshot),()->true,results::add);flush();require(calls[0]==1&&results.size()==2&&!Boolean.TRUE.equals(results.get(1).get("ok")),"stale draft reached native");
+   }else if(args[0].equals("provider")){
     ModDocuments.fail=true;ModManager.importSource(c,new Uri("revoked-folder"),true);flush();
     require(!ModManager.ok&&ModManager.preview==null&&store.load().size()==1&&ModManager.message.contains("revoked-folder"),"provider failure changed catalog or hid source");
     require(Arrays.stream(store.root.list()).noneMatch(n->n.startsWith(".installing-")),"failed provider left staging");
@@ -90,14 +98,14 @@ class ModManagerTests(unittest.TestCase):
         for name, source in {**STUBS, 'ModManagerProbe.java': PROBE, 'ModStoreProbe.java': STORE_PROBE}.items():
             path = cls.work / name; path.parent.mkdir(parents=True, exist_ok=True); path.write_text(source); files.append(path)
         cls.classes = cls.work / 'classes'
-        subprocess.run(['javac', '--release', '17', '-d', str(cls.classes), *map(str, files),
-                        *map(str, (JAVA / p for p in ('ModImport.java', 'ModFiles.java', 'ModStore.java', 'ModPackage.java', 'ModBaseImage.java', 'ModLaunch.java', 'ModManager.java', 'SaveManager.java', 'Settings.java', 'GameLock.java')))],
+        subprocess.run(['javac', '--release', '17', '-d', str(cls.classes), *map(str, files), *local_sources(cls.work),
+                        *map(str, (JAVA / p for p in ('ModLocal.java', 'ModImport.java', 'ModFiles.java', 'ModStore.java', 'ModPackage.java', 'ModBaseImage.java', 'ModLaunch.java', 'ModManager.java', 'SaveManager.java', 'Settings.java', 'GameLock.java')))],
                        check=True, text=True, timeout=30)
 
     def test_worker_flows_and_refusals(self):
-        for mode in ('provider', 'cancel', 'required', 'preflight', 'gate', 'storage', 'install'):
+        for mode in ('draft', 'provider', 'cancel', 'required', 'preflight', 'gate', 'storage', 'install'):
             with self.subTest(mode=mode):
-                result = subprocess.run(['java', '-cp', str(self.classes), 'com.aure.totk.setup.ModManagerProbe', mode,
+                result = subprocess.run(['java', *JAVA_FLAGS, '-cp', str(self.classes), 'com.aure.totk.setup.ModManagerProbe', mode,
                                          tempfile.mkdtemp(dir=self.work)], capture_output=True, text=True, timeout=20)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 

@@ -241,6 +241,7 @@ final class Inputs {
         for (String role : roles()) {
             if (safety && role.equals("romfs")) continue;
             JSONArray list = new JSONArray();
+            if (safety && get(role).isEmpty()) { opened.lostRoles.add(role); opened.unreadable.add(role); }
             for (Item item : get(role)) {
                 // With All files access a pick that has a real path goes by path (no provider in between, and native
                 // code may read it in parallel); otherwise, or if the path is not readable, the picker's descriptor.

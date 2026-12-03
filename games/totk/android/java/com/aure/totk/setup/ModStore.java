@@ -200,6 +200,12 @@ final class ModStore {
         String plan = "TOTKMODS1\t" + TITLE + "\t" + VERSION + "\t" + ModFiles.sha(identity.toString()) + "\n" + body;
         if (plan.getBytes(StandardCharsets.UTF_8).length > 1 << 20) throw new ModFiles.Invalid("too_big", "Launch plan exceeds 1 MiB"); return plan;
     }
+    /** Draft checks never trigger safety preparation or publish desired state. */
+    Map<String, Object> checkDraft(List<Mod> snapshot) throws IOException {
+        ModFiles.mkdir(root); File candidate = new File(root, ".candidate.txt");
+        try { ModFiles.atomic(candidate, plan(snapshot, false)); return nativeApi.preflight(game, candidate); }
+        finally { Files.deleteIfExists(candidate.toPath()); }
+    }
     Map<String, Object> preflight(List<Mod> mods, boolean vanilla, ModFiles.Cancel cancel, ModFiles.Progress progress) throws IOException {
         ModFiles.mkdir(root); File candidate = new File(root, ".candidate.txt");
         try { ModFiles.atomic(candidate, plan(mods, vanilla)); Map<String, Object> result = nativeApi.preflight(game, candidate);
@@ -213,10 +219,70 @@ final class ModStore {
         if (!Boolean.TRUE.equals(result.get("ok"))) throw new ModFiles.Invalid("preflight", ModFiles.json(result));
         cancel.check(); ModFiles.atomic(new File(root, "active.txt"), text); return text.split("\n", 2)[0].substring(text.split("\n", 2)[0].lastIndexOf('\t') + 1);
     }
+    List<String> cleanupPending() throws IOException {
+        List<String> pending = new ArrayList<>(); if (!root.exists()) return pending;
+        try (DirectoryStream<Path> entries = Files.newDirectoryStream(root.toPath())) {
+            for (Path path : entries) { String name = path.getFileName().toString(); if (name.startsWith(".deleting-") || name.startsWith(".old-")) pending.add(name); }
+        }
+        pending.sort(ModFiles.UTF8); return pending;
+    }
     boolean legacy() { return new File(root, "manifest.tsv").exists() || new File(root, "romfs").exists() || new File(root, "exefs").exists(); }
     private File migrationJournal() { return new File(game, "mods/.migration.json"); }
+    private File migrationMoves() { return new File(game, "mods/.migration-moves.tsv"); }
+    private boolean migrationMove(File from, File to, ModLocal.Node sourceNode) throws IOException {
+        File parent = root.getParentFile().getAbsoluteFile();
+        String source = parent.toPath().relativize(from.getAbsoluteFile().toPath()).toString(), target = parent.toPath().relativize(to.getAbsoluteFile().toPath()).toString();
+        appendMigrationMove(source, target);
+        File anchored = sourceNode == null ? from : new File(sourceNode.sourcePath);
+        try { ModFiles.move(anchored, to); return true; }
+        catch (AtomicMoveNotSupportedException unavailable) {
+            if (Files.isDirectory(from.toPath(), LinkOption.NOFOLLOW_LINKS)) throw unavailable;
+            // A copy is the exceptional path, never a hardlink alias. Force the bytes before any commit.
+            if (sourceNode == null) Files.copy(anchored.toPath(), to.toPath(), LinkOption.NOFOLLOW_LINKS);
+            else Files.copy(Path.of(sourceNode.path()), to.toPath());
+            try (java.nio.channels.FileChannel channel = java.nio.channels.FileChannel.open(to.toPath(), StandardOpenOption.WRITE)) { channel.force(true); }
+            ModFiles.syncDir(to.getParentFile()); return false;
+        }
+    }
+    private void appendMigrationMove(String source, String target) throws IOException {
+        ModFiles.path(source); ModFiles.path(target); File file = migrationMoves(); boolean created = !file.exists();
+        try (FileOutputStream log = new FileOutputStream(file, true)) { log.write((source + "\t" + target + "\n").getBytes(StandardCharsets.UTF_8)); log.getFD().sync(); }
+        if (created) ModFiles.syncDir(file.getParentFile());
+    }
+    private void restoreMigrationMove(byte[] reversed, int size) throws IOException {
+        if (size == 0) return;
+        for (int i = 0, j = size - 1; i < j; i++, j--) { byte b = reversed[i]; reversed[i] = reversed[j]; reversed[j] = b; }
+        String[] fields = new String(reversed, 0, size, StandardCharsets.UTF_8).split("\t", -1);
+        if (fields.length != 2) throw new IOException("Invalid migration move log");
+        File from = ModFiles.child(root.getParentFile(), fields[0]), to = ModFiles.child(root.getParentFile(), fields[1]);
+        if (!from.exists() && to.exists()) { ModFiles.mkdir(from.getParentFile()); ModFiles.move(to, from); }
+    }
+    private void rollbackMigrationMoves() throws IOException {
+        File log = migrationMoves(); if (!log.exists()) return;
+        try (RandomAccessFile in = new RandomAccessFile(log, "r")) {
+            byte[] block = new byte[8192], line = new byte[8 * ModImport.MAX_PATH + 2]; int size = 0;
+            long end = in.length(); boolean complete = end == 0;
+            if (end > 0) { in.seek(end - 1); complete = in.read() == '\n'; }
+            while (end > 0) {
+                long start = Math.max(0, end - block.length); int length = (int) (end - start); in.seek(start); in.readFully(block, 0, length);
+                for (int i = length - 1; i >= 0; i--) {
+                    byte value = block[i];
+                    // An unsynced, torn final intent never authorized a move.
+                    if (!complete) { if (value == '\n') complete = true; continue; }
+                    if (value == '\n') { restoreMigrationMove(line, size); size = 0; }
+                    else { if (size == line.length) throw new IOException("Migration move path exceeds limits"); line[size++] = value; }
+                }
+                end = start;
+            }
+            if (complete) restoreMigrationMove(line, size);
+        }
+    }
     void migrate(ModFiles.Cancel cancel, ModFiles.Progress progress) throws IOException {
         if (!legacy()) return;
+        // Resolve the already-selected game location's platform aliases before anchoring legacy source descriptors.
+        // Untrusted descendants still go through component-wise no-follow traversal.
+        File canonical = game.getCanonicalFile();
+        if (!canonical.equals(game.getAbsoluteFile())) { new ModStore(canonical, nativeApi).migrate(cancel, progress); return; }
         List<String> managed = new ArrayList<>(); for (Mod mod : load()) if (new File(root, mod.id + "/mod.json").isFile()) managed.add(mod.id);
         String token = ModFiles.newId(); File backup = new File(root.getParentFile(), "v143.migrating-" + token);
         List<String> imported = new ArrayList<>();
@@ -224,6 +290,8 @@ final class ModStore {
         ModFiles.move(root, backup);
         ModFiles.mkdir(root); for (String id : managed) ModFiles.move(new File(backup, id), new File(root, id));
         try (ModImport.Session session = new ModImport.Session(root, "Existing manually installed mods", cancel, progress)) {
+            // Recovery, rather than Session.close(), owns bytes removed from the legacy root.
+            session.retained = true; session.mover = this::migrationMove;
             boolean flat = new File(backup, "manifest.tsv").exists();
             if (flat) {
                 try (BufferedReader in = new BufferedReader(new FileReader(new File(backup, "manifest.tsv"), StandardCharsets.UTF_8))) {
@@ -234,8 +302,14 @@ final class ModStore {
                 File romfs = new File(backup, "romfs"); if (romfs.exists()) ModImport.addTree(session, romfs, true, true);
             }
             File exefs = new File(backup, "exefs"); if (exefs.exists()) ModImport.addTree(session, exefs, false, true);
-            ModPackage discovery = ModPackage.discover(session, this); discovery.install(cancel, progress, false);
+            ModPackage discovery = ModPackage.discover(session, this);
             for (ModPackage.Candidate candidate : discovery.candidates) imported.add(candidate.mod.id);
+            discovery.prepare(cancel, progress);
+            session.beforeCommit = () -> {
+                for (String id : imported) appendMigrationMove("v143/.installing-" + id, "v143/" + id);
+            };
+            discovery.install(cancel, progress, false);
+            session.retained = false;
         } catch (IOException | RuntimeException failed) { recoverMigration(); throw failed; }
         ModFiles.atomic(migrationJournal(), ModFiles.json(ModFiles.map("backup", backup.getName(), "committed", true, "managed", managed, "imported", imported))); recoverMigration();
     }
@@ -249,10 +323,11 @@ final class ModStore {
                 File attachments = new File(root.getParentFile(), "legacy-attachments-" + name.substring(15)); ModFiles.move(backup, attachments);
             }
         } else if (backup.exists()) {
+            rollbackMigrationMoves();
             for (Object value : ModFiles.list(j.get("managed"))) { String id = (String) value; ModFiles.id(id); File dir = new File(root, id); if (dir.exists() && !new File(backup, id).exists()) ModFiles.move(dir, new File(backup, id)); }
             ModFiles.delete(root); ModFiles.move(backup, root);
         }
-        Files.delete(file.toPath()); ModFiles.syncDir(file.getParentFile());
+        Files.deleteIfExists(migrationMoves().toPath()); Files.delete(file.toPath()); ModFiles.syncDir(file.getParentFile());
     }
     private void retireLegacyPayloads(File backup, List<Object> imported) throws IOException {
         File sourceRoot = new File(backup, new File(backup, "manifest.tsv").exists() ? "" : "romfs");

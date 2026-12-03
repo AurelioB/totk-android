@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import unittest
 import zipfile
+from mod_local_host import sources as local_sources, JAVA_FLAGS
 
 ROOT = Path(__file__).resolve().parents[1]
 JAVA = ROOT / 'games/totk/android/java/com/aure/totk/setup'
@@ -18,6 +19,11 @@ public class ModImportProbe {
     try (ModImport.Session s = new ModImport.Session(version, "source", cancel, (p,b,n,d)->{})) {
       if (args[0].equals("cancel")) { s.add("romfs/new", new ByteArrayInputStream(new byte[]{1})); cancel.cancel(); s.add("romfs/other", new ByteArrayInputStream(new byte[]{2})); }
       else if (args[0].equals("zip")) ModImport.addZip(s, new FileInputStream(args[2]));
+      else if (args[0].startsWith("race")) {
+        File root = new File(args[2]), romfs = new File(root, "romfs"), held = new File(root, "held"), outside = new File(root.getParentFile(), "outside");
+        android.system.Os.beforeOpen = p -> { if(p.endsWith("/payload")) { android.system.Os.beforeOpen=null; try { Files.move(romfs.toPath(),held.toPath());Files.createSymbolicLink(romfs.toPath(),outside.toPath()); } catch(IOException e) {throw new java.io.UncheckedIOException(e);} } };
+        ModImport.addTree(s, root, false, args[0].equals("race-legacy"));
+      }
       else ModImport.addTree(s, new File(args[2]), args[0].equals("romfs"));
       for (ModImport.Entry e : s.files) System.out.println(e.path + "\t" + e.bytes + "\t" + e.sha);
     } catch (IOException bad) { System.err.println(bad.getMessage()); System.exit(7); }
@@ -36,8 +42,8 @@ class ModImportTests(unittest.TestCase):
         probe = cls.work / 'ModImportProbe.java'
         probe.write_text(PROBE)
         cls.classes = cls.work / 'classes'
-        subprocess.run(['javac', '--release', '17', '-d', str(cls.classes), str(probe),
-                        *map(str, (JAVA / p for p in ('ModImport.java', 'ModFiles.java', 'SaveManager.java', 'Settings.java', 'GameLock.java')))],
+        subprocess.run(['javac', '--release', '17', '-d', str(cls.classes), str(probe), *local_sources(cls.work),
+                        *map(str, (JAVA / p for p in ('ModLocal.java', 'ModImport.java', 'ModFiles.java', 'SaveManager.java', 'Settings.java', 'GameLock.java')))],
                        check=True, text=True, timeout=30)
 
     def setUp(self):
@@ -49,7 +55,7 @@ class ModImportTests(unittest.TestCase):
         self.previous.write_bytes(b'unchanged')
 
     def run_import(self, source, mode='zip', error=None):
-        p = subprocess.run(['java', '-cp', str(self.classes), 'com.aure.totk.setup.ModImportProbe', mode,
+        p = subprocess.run(['java', *JAVA_FLAGS, '-cp', str(self.classes), 'com.aure.totk.setup.ModImportProbe', mode,
                             str(self.version), str(source)], text=True, capture_output=True, timeout=15)
         self.assertEqual(p.returncode, 7 if error else 0, p.stderr)
         if error:
@@ -100,6 +106,38 @@ class ModImportTests(unittest.TestCase):
         self.run_import(tree, 'tree', 'link_or_special')
         (tree / 'romfs/link').unlink(); os.mkfifo(tree / 'romfs/fifo')
         self.run_import(tree, 'tree', 'link_or_special')
+
+    def test_local_hardlinks_and_ancestor_swaps(self):
+        tree = self.case / 'tree'; (tree / 'romfs').mkdir(parents=True)
+        source = tree / 'romfs/payload'; source.write_bytes(b'original')
+        os.link(source, self.case / 'alias')
+        self.run_import(tree, 'tree', 'link_or_special')
+        (self.case / 'alias').unlink()
+        outside = self.case / 'outside'; outside.mkdir(); (outside / 'payload').write_bytes(b'secret')
+        result = self.run_import(tree, 'race')
+        import hashlib
+        self.assertIn(hashlib.sha256(b'original').hexdigest(), result)
+        self.assertNotIn(hashlib.sha256(b'secret').hexdigest(), result)
+        linked = self.case / 'ancestor'; linked.symlink_to(outside, target_is_directory=True)
+        self.run_import(linked, 'tree', 'link_or_special')
+        legacy = self.case / 'legacy'; (legacy / 'romfs').mkdir(parents=True)
+        (legacy / 'romfs/payload').write_bytes(b'original')
+        self.assertIn(hashlib.sha256(b'original').hexdigest(), self.run_import(legacy, 'race-legacy'))
+        self.assertEqual((outside / 'payload').read_bytes(), b'secret')
+
+    def test_zip_hardlink_extras_in_central_and_local_headers(self):
+        import struct
+        for kind, body in ((0x000d, b'\0' * 12 + b'target'), (0x756e, b'\0' * 4 + struct.pack('<H', 0o100644) + b'\0' * 8 + b'target')):
+            for local_only in (False, True):
+                with self.subTest(kind=kind, local_only=local_only):
+                    path = self.case / 'hardlink.zip'
+                    info = zipfile.ZipInfo('romfs/link'); info.extra = struct.pack('<HH', kind, len(body)) + body
+                    with zipfile.ZipFile(path, 'w') as archive: archive.writestr(info, b'bytes')
+                    if local_only:
+                        data = bytearray(path.read_bytes()); central = data.index(b'PK\x01\x02')
+                        extra = central + 46 + len(info.filename)
+                        data[extra:extra + 2] = struct.pack('<H', 0xcafe); path.write_bytes(data)
+                    self.run_import(path, error='link_or_special')
 
     def test_truncated_zip_and_crc_failure_never_install(self):
         z = self.archive([('romfs/a', b'hello')]); data = z.read_bytes(); z.write_bytes(data[:-8])

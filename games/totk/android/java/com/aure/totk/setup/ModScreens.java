@@ -38,6 +38,13 @@ final class ModScreens {
     private ModStore.Mod draft;
     private String originalDraft = "";
     private List<String> order, originalOrder;
+    private final android.os.Handler draftHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private Runnable draftCheck;
+    private volatile long draftVersion;
+    private boolean draftChecking;
+    private Map<String, Object> draftDiagnostics = Collections.emptyMap();
+    private final Map<String, Integer> pageOffsets = new HashMap<>();
+    private final Map<String, String> expandedGroups = new HashMap<>();
     private boolean reviewedWarnings, filesOnly, playAfterWork;
     private TextView progressText;
     ModScreens(Host host) { this.host = host; activity = host.activity(); }
@@ -58,7 +65,7 @@ final class ModScreens {
         if (p == Page.PROGRESS) return Strings.MODS_WORK;
         if (p == Page.ORDER) return Strings.MODS_ORDER;
         String section = p == Page.OPTIONS ? Strings.MODS_OPTIONS : p == Page.FILES ? Strings.MODS_FILES : p == Page.PATCHES ? Strings.MODS_PATCHES : Strings.MODS_CONFLICTS;
-        ModStore.Mod mod = selected(); return (p == Page.DETAIL ? "" : section + " — ") + (mod == null ? Strings.MODS : mod.name());
+        ModStore.Mod mod = p == Page.OPTIONS && draft != null ? draft : selected(); return (p == Page.DETAIL ? "" : section + " — ") + (mod == null ? Strings.MODS : mod.name());
     }
     View draw(Widgets.Board board, Page page) {
         if (lastScroll != null) scrollPositions.put(this.page, lastScroll.getScrollY());
@@ -103,8 +110,46 @@ final class ModScreens {
     }
     private void work(Runnable action) { if (!host.mutate(action)) return; action.run(); host.page(Page.PROGRESS); }
     private void message() { if (!ModManager.message.isEmpty()) host.message(ModManager.message); }
+    private int page(LinearLayout body, String key, int count, int limit) {
+        int start = Math.min(pageOffsets.getOrDefault(key, 0), Math.max(0, (count - 1) / limit * limit));
+        if (count > limit) text(body, (start + 1) + "–" + Math.min(count, start + limit) + " / " + count, Theme.TEXT3);
+        if (start > 0) row(body, "mods:page:" + key + ":previous", Strings.MODS_PREVIOUS, "", () -> { pageOffsets.put(key, start - limit); host.refresh(); });
+        if (start + limit < count) row(body, "mods:page:" + key + ":next", Strings.MODS_NEXT_PAGE, "", () -> { pageOffsets.put(key, start + limit); host.refresh(); });
+        return start;
+    }
+    private boolean editing() { return draft != null || order != null; }
+    private void resumeDraft() { if (draft != null) selected = draft.id; host.page(draft != null ? Page.OPTIONS : Page.ORDER); }
+    private void clearDraft() {
+        draft = null; order = null; draftVersion++; draftDiagnostics = Collections.emptyMap(); draftChecking = false;
+        if (draftCheck != null) draftHandler.removeCallbacks(draftCheck);
+    }
+    private void scheduleDraft() {
+        long version = ++draftVersion;
+        if (draftCheck != null) draftHandler.removeCallbacks(draftCheck);
+        draftChecking = true; draftDiagnostics = Collections.emptyMap();
+        draftCheck = () -> {
+            if (version != draftVersion || !editing()) return;
+            try {
+                List<ModStore.Mod> snapshot = new ArrayList<>(); Map<String, ModStore.Mod> mods = new LinkedHashMap<>();
+                for (ModStore.Mod mod : ModManager.catalog) mods.put(mod.id, draft != null && mod.id.equals(draft.id) ? draft.copy() : mod.copy());
+                if (order == null) snapshot.addAll(mods.values());
+                else for (int i = 0; i < order.size(); i++) { ModStore.Mod mod = mods.get(order.get(i)); if (mod == null) throw new IOException("The mod list changed"); mod.data.put("order", (long) i); snapshot.add(mod); }
+                ModManager.checkDraft(activity, Collections.unmodifiableList(snapshot), () -> version == draftVersion, result -> activity.runOnUiThread(() -> {
+                    if (version != draftVersion || !editing()) return;
+                    draftChecking = false; draftDiagnostics = result; host.refresh();
+                }));
+            } catch (IOException invalid) { draftChecking = false; draftDiagnostics = ModFiles.map("ok", false, "errors", List.of(ModFiles.map("message", invalid.getMessage()))); host.refresh(); }
+        };
+        draftHandler.postDelayed(draftCheck, 250);
+    }
+    private void draftConflicts(LinearLayout body) throws IOException {
+        Object errors = draftDiagnostics.get("errors"), warnings = draftDiagnostics.get("warnings");
+        String hint = draftChecking ? Strings.CHECKING : (errors instanceof List ? ModFiles.list(errors).size() : 0) + " " + Strings.MODS_BLOCKING + " · " + (warnings instanceof List ? ModFiles.list(warnings).size() : 0) + " " + Strings.MODS_WARNING;
+        row(body, "mods:draft:conflicts", Strings.MODS_DRAFT_CONFLICTS, hint, this::showConflicts);
+    }
     private void list(LinearLayout body) throws IOException {
         text(body, Strings.MODS_INTRO, Theme.TEXT2);
+        if (editing()) { row(body, "mods:draft:return", Strings.MODS_KEEP_EDITING, Strings.MODS_UNSAVED_HINT, this::resumeDraft); return; }
         if (ModLaunch.interrupted(activity.getFilesDir())) text(body, Strings.MODS_INTERRUPTED, Theme.AMBER);
         if (!ModManager.message.isEmpty()) text(body, ModManager.message, ModManager.ok ? Theme.ZONAI : Theme.WARN);
         row(body, "mods:add", Strings.MODS_ADD, Strings.MODS_ADD_HINT, this::add);
@@ -130,6 +175,7 @@ final class ModScreens {
         row(body, "mods:vanilla", Strings.MODS_VANILLA, Strings.MODS_VANILLA_HINT, () -> host.play(true));
         row(body, "mods:saves", Strings.MODS_BACKUP, Strings.MODS_SAVE_RISK, host::saves);
         attachments(body, store);
+        for (String marker : store.cleanupPending()) row(body, "mods:cleanup:" + marker, Strings.MODS_CLEANUP_PENDING, marker + "\n" + Strings.MODS_CLEANUP_HINT, () -> work(() -> ModManager.load(activity)));
     }
     private void attachments(LinearLayout body, ModStore store) throws IOException {
         File parent = store.root.getParentFile(); File[] files = parent.listFiles(); if (files == null) return;
@@ -162,18 +208,20 @@ final class ModScreens {
     private void details(LinearLayout body) throws IOException {
         ModStore.Mod mod = selected(); if (mod == null) { text(body, Strings.MODS_REMOVED, Theme.TEXT3); return; }
         text(body, summary(mod), Theme.TEXT2);
+        if (editing()) row(body, "mods:draft:return", Strings.MODS_KEEP_EDITING, Strings.MODS_UNSAVED_HINT, this::resumeDraft);
         if (!mod.error.isEmpty()) text(body, mod.error, Theme.WARN);
         else {
             text(body, Strings.MODS_IMPORTED + mod.data.get("importedAt") + "\n" + Strings.MODS_SOURCE + ModFiles.json(mod.data.get("source")) + (mod.data.get("version") == null ? "" : "\nVersion: " + mod.data.get("version")), Theme.TEXT2);
             long[] effective = effective(mod); text(body, Strings.MODS_INSTALLED + Strings.bytes(mod.bytes()) + " · " + mod.data.get("fileCount") + " files\n" + Strings.MODS_EFFECTIVE + Strings.bytes(effective[0]) + " · " + effective[1] + " files", Theme.TEXT2);
-            master(body, mod, () -> toggle(mod));
-            row(body, "mod:options:" + mod.id, Strings.MODS_OPTIONS, optionSummary(mod), () -> editOptions(mod));
+            if (!editing()) master(body, mod, () -> toggle(mod));
+            row(body, "mod:options:" + mod.id, Strings.MODS_OPTIONS, optionSummary(mod), () -> { if (editing()) resumeDraft(); else editOptions(mod); });
             row(body, "mod:files:" + mod.id, Strings.MODS_FILES, Strings.MODS_FILES_HINT, () -> { fileOffset = 0; filter = ""; loadFiles(); host.page(Page.FILES); });
             row(body, "mod:patches:" + mod.id, Strings.MODS_PATCHES, Strings.MODS_PATCHES_HINT, () -> host.page(Page.PATCHES));
             row(body, "mod:conflicts:" + mod.id, Strings.MODS_CONFLICTS, Strings.MODS_CONFLICTS_HINT, this::showConflicts);
             for (Object warning : ModFiles.list(mod.data.get("warnings"))) text(body, warning.toString(), Theme.AMBER);
         }
         text(body, Strings.MODS_WHOLE_FILES, Theme.TEXT3);
+        if (editing()) return;
         Runnable confirm = () -> host.choice(Strings.MODS_DELETE + mod.name(), Strings.bytes(mod.bytes()) + "\n" + Strings.MODS_NO_SAVES,
                 new Object[]{"mods:delete:confirm", Strings.MODS_DELETE_ACTION, Strings.MODS_DELETE_HINT, true, (Runnable) () -> work(() -> ModManager.delete(activity, mod))});
         Widgets.Row delete = row(body, "mod:delete:" + mod.id, Strings.MODS_DELETE + mod.name(), Strings.bytes(mod.bytes()) + " · " + Strings.MODS_NO_SAVES, confirm);
@@ -188,12 +236,13 @@ final class ModScreens {
     }
     private static String optionSummary(ModStore.Mod mod) throws IOException { int count = 0; for (Object ids : ModFiles.object(mod.data.get("chosenOptions")).values()) count += ModFiles.list(ids).size(); return count + Strings.MODS_SELECTED + ModFiles.list(mod.data.get("chosenPatches")).size() + Strings.MODS_PATCH_SELECTED; }
     void add() {
+        if (editing()) { resumeDraft(); return; }
         if (ModManager.pending()) { host.page(ModManager.busy ? Page.PROGRESS : Page.PREVIEW); return; }
         host.choice(Strings.MODS_ADD, Strings.MODS_ADD_HINT,
                 new Object[]{"mods:folder", Strings.MODS_FOLDER, Strings.MODS_FOLDER_HINT, false, (Runnable) () -> host.pick(true)},
                 new Object[]{"mods:zip", Strings.MODS_ZIP, Strings.MODS_ZIP_HINT, false, (Runnable) () -> host.pick(false)});
     }
-    void imported(android.net.Uri source, boolean tree) { reviewedWarnings = false; filesOnly = false; ModManager.importSource(activity, source, tree); host.page(Page.PROGRESS); }
+    void imported(android.net.Uri source, boolean tree) { reviewedWarnings = false; filesOnly = false; pageOffsets.clear(); expandedGroups.clear(); ModManager.importSource(activity, source, tree); host.page(Page.PROGRESS); }
     private void preview(LinearLayout body) throws IOException {
         ModPackage pack = ModManager.preview; if (pack == null) { message(); text(body, Strings.MODS_EMPTY, Theme.TEXT3); return; }
         text(body, pack.session.source + " · " + Strings.bytes(pack.session.bytes) + " · " + pack.session.files.size() + " files\n" + pack.session.ignored + Strings.MODS_IGNORED, Theme.TEXT2);
@@ -202,18 +251,23 @@ final class ModScreens {
             text(body, Strings.MODS_AMBIGUOUS, Theme.AMBER);
             row(body, "mods:collection", Strings.MODS_COLLECTION, Strings.MODS_COLLECTION_HINT, () -> { pack.ambiguous = false; host.refresh(); });
             row(body, "mods:variants", Strings.MODS_VARIANTS, Strings.MODS_VARIANTS_HINT, () -> { try { pack.asVariants(); host.refresh(); } catch (IOException invalid) { host.message(invalid.getMessage()); } });
-            for (ModPackage.Candidate c : pack.candidates) text(body, c.mod.name(), Theme.TEXT2);
+            int start = page(body, "candidates", pack.candidates.size(), 16);
+            for (int i = start; i < Math.min(start + 16, pack.candidates.size()); i++) text(body, pack.candidates.get(i).mod.name(), Theme.TEXT2);
             return;
         }
         if (!pack.prepared()) {
             text(body, Strings.MODS_LAYOUT + pack.candidates.size() + Strings.MODS_CANDIDATES, Theme.TEXT2);
-            for (ModPackage.Candidate c : pack.candidates) name(body, c.mod);
-            if (pack.candidates.size() == 1) for (ModStore.Mod old : ModManager.catalog) if (old.error.isEmpty()) row(body, "mods:replace:" + old.id, Strings.MODS_REPLACE + old.name(), Strings.MODS_REPLACE_HINT, () -> { try { pack.replace(old); host.refresh(); } catch (IOException invalid) { host.message(invalid.getMessage()); } });
+            int start = page(body, "candidates", pack.candidates.size(), 1); name(body, pack.candidates.get(start).mod);
+            if (pack.candidates.size() == 1) {
+                int replace = page(body, "replacements", ModManager.catalog.size(), 32);
+                for (int i = replace; i < Math.min(replace + 32, ModManager.catalog.size()); i++) { ModStore.Mod old = ModManager.catalog.get(i); if (old.error.isEmpty()) row(body, "mods:replace:" + old.id, Strings.MODS_REPLACE + old.name(), Strings.MODS_REPLACE_HINT, () -> { try { pack.replace(old); host.refresh(); } catch (IOException invalid) { host.message(invalid.getMessage()); } }); }
+            }
             row(body, "mods:prepare", Strings.MODS_REVIEW, Strings.MODS_REVIEW_HINT, () -> work(() -> ModManager.prepare(activity)));
             row(body, "mods:discard", Strings.CANCEL, Strings.MODS_CANCEL_HINT, () -> work(() -> ModManager.discard(activity)));
             return;
         }
-        for (ModPackage.Candidate c : pack.candidates) {
+        int start = page(body, "candidates", pack.candidates.size(), 1);
+        for (int i = start; i < Math.min(start + 1, pack.candidates.size()); i++) { ModPackage.Candidate c = pack.candidates.get(i);
             name(body, c.mod); text(body, summary(c.mod), Theme.TEXT2); optionControls(body, c.mod, true);
             row(body, "mods:import-enable:" + c.mod.id, (c.mod.enabled() ? "☑ " : "☐ ") + Strings.MODS_ENABLE + c.mod.name(), Strings.MODS_NEXT, () -> { c.mod.data.put("enabled", !c.mod.enabled()); host.refresh(); });
         }
@@ -236,20 +290,27 @@ final class ModScreens {
         body.addView(edit, Widgets.rowParams(90, 10));
     }
     private String progress() { return ModManager.phase + "\n" + Strings.bytes(ModManager.bytes) + " · " + ModManager.files + " files\n" + ModManager.detail + "\n" + Strings.MODS_CANCEL_HINT; }
-    private void editOptions(ModStore.Mod mod) { try { draft = mod.copy(); originalDraft = ModFiles.json(draft.data); host.page(Page.OPTIONS); } catch (IOException invalid) { host.message(invalid.getMessage()); } }
+    private void editOptions(ModStore.Mod mod) { try { clearDraft(); draft = mod.copy(); originalDraft = ModFiles.json(draft.data); scheduleDraft(); host.page(Page.OPTIONS); } catch (IOException invalid) { host.message(invalid.getMessage()); } }
     private void options(LinearLayout body) throws IOException {
         if (draft == null) return; text(body, Strings.MODS_BASE + "\n" + Strings.MODS_ORDER_HINT, Theme.TEXT3); optionControls(body, draft, false);
+        draftConflicts(body);
         row(body, "mods:options:save", Strings.MODS_SAVE, Strings.MODS_NEXT, () -> saveOptions(false));
-        row(body, "mods:options:cancel", Strings.CANCEL, Strings.MODS_CANCEL_HINT, () -> { draft = null; host.page(Page.DETAIL); });
+        row(body, "mods:options:cancel", Strings.CANCEL, Strings.MODS_CANCEL_HINT, () -> { selected = draft.id; clearDraft(); host.page(Page.DETAIL); });
         row(body, "mods:options:defaults", Strings.MODS_DEFAULTS, Strings.MODS_DEFAULTS_HINT, this::defaults);
     }
     private void optionControls(LinearLayout body, ModStore.Mod mod, boolean preview) throws IOException {
         Map<String, Object> selected = ModFiles.object(mod.data.get("chosenOptions"));
-        for (Object g : mod.groups()) {
+        List<Object> groups = mod.groups(); int start = page(body, "groups:" + mod.id, groups.size(), 16);
+        if (!groups.isEmpty()) expandedGroups.putIfAbsent(mod.id, (String) ModFiles.object(groups.get(0)).get("id"));
+        for (int i = start; i < Math.min(start + 16, groups.size()); i++) { Object g = groups.get(i);
             Map<String, Object> group = ModFiles.object(g); String gid = (String) group.get("id"); List<Object> chosen = ModFiles.list(selected.get(gid)); long min = ModFiles.number(group, "minSelected"), max = ModFiles.number(group, "maxSelected");
             String cardinality = max == 1 ? min == 1 ? Strings.MODS_CHOOSE_ONE : Strings.MODS_OPTIONAL : min == 1 ? Strings.MODS_CHOOSE_MULTI : Strings.MODS_OPTIONAL_MULTI;
-            text(body, group.get("name") + " · " + cardinality + "\n" + group.get("description"), Theme.TEXT2);
-            for (Object o : ModFiles.list(group.get("options"))) {
+            boolean expanded = gid.equals(expandedGroups.get(mod.id));
+            Widgets.Row heading = row(body, "group:" + mod.id + ":" + gid, group.get("name") + " · " + cardinality, group.get("description") + "\n" + (expanded ? Strings.MODS_COLLAPSE : Strings.MODS_EXPAND), () -> { expandedGroups.put(mod.id, gid.equals(expandedGroups.get(mod.id)) ? "" : gid); host.refresh(); });
+            heading.setStateDescription(expanded ? Strings.MODS_COLLAPSE : Strings.MODS_EXPAND);
+            if (!gid.equals(expandedGroups.get(mod.id))) continue;
+            List<Object> choices = ModFiles.list(group.get("options")); int choice = page(body, "choices:" + mod.id + ":" + gid, choices.size(), 32);
+            for (int j = choice; j < Math.min(choice + 32, choices.size()); j++) { Object o = choices.get(j);
                 Map<String, Object> option = ModFiles.object(o); String oid = (String) option.get("id"); boolean on = chosen.contains(oid);
                 String mark = max == 1 ? on ? "● " : "○ " : on ? "[x] " : "[ ] ";
                 Widgets.Row row = row(body, "option:" + mod.id + ":" + gid + ":" + oid, mark + option.get("name"), option.get("description") + (Boolean.TRUE.equals(option.get("defaultSelected")) ? " · " + Strings.MODS_DEFAULT : ""),
@@ -267,28 +328,29 @@ final class ModScreens {
         try {
             List<Object> selected = ModFiles.list(ModFiles.object(mod.data.get("chosenOptions")).get(group));
             if (selected.contains(option)) selected.remove(option); else { if (max == 1) selected.clear(); selected.add(option); }
-            host.refresh();
+            if (mod == draft) scheduleDraft(); host.refresh();
         } catch (IOException invalid) { host.message(invalid.getMessage()); }
     }
     private void togglePatch(ModStore.Mod mod, String path) {
         if (!host.mutate(() -> togglePatch(mod, path))) return;
-        try { List<Object> selected = ModFiles.list(mod.data.get("chosenPatches")); if (selected.contains(path)) selected.remove(path); else selected.add(path); host.refresh(); }
+        try { List<Object> selected = ModFiles.list(mod.data.get("chosenPatches")); if (selected.contains(path)) selected.remove(path); else selected.add(path); if (mod == draft) scheduleDraft(); host.refresh(); }
         catch (IOException invalid) { host.message(invalid.getMessage()); }
     }
     private void saveOptions(boolean play) {
         if (draft == null) return;
-        try { ModStore.validate(draft, true); ModStore.Mod changed = draft; if (!host.mutate(() -> saveOptions(play))) return; draft = null; playAfterWork = play; ModManager.save(activity, changed); host.page(Page.PROGRESS); }
+        try { ModStore.validate(draft, true); ModStore.Mod changed = draft; if (!host.mutate(() -> saveOptions(play))) return; selected = draft.id; clearDraft(); playAfterWork = play; ModManager.save(activity, changed); host.page(Page.PROGRESS); }
         catch (IOException invalid) { host.message(invalid.getMessage()); }
     }
     void defaults() {
         if (page != Page.OPTIONS || draft == null || !host.mutate(this::defaults)) return;
-        try { draft.defaults(); host.refresh(); } catch (IOException invalid) { host.message(invalid.getMessage()); }
+        try { draft.defaults(); scheduleDraft(); host.refresh(); } catch (IOException invalid) { host.message(invalid.getMessage()); }
     }
     private void editOrder() {
-        order = new ArrayList<>(); for (ModStore.Mod mod : ModManager.catalog) order.add(mod.id); originalOrder = new ArrayList<>(order); host.page(Page.ORDER);
+        clearDraft(); order = new ArrayList<>(); for (ModStore.Mod mod : ModManager.catalog) order.add(mod.id); originalOrder = new ArrayList<>(order); scheduleDraft(); host.page(Page.ORDER);
     }
-    private void order(LinearLayout body) {
+    private void order(LinearLayout body) throws IOException {
         if (order == null) return; text(body, Strings.MODS_ORDER_HINT, Theme.TEXT2);
+        draftConflicts(body);
         for (int i = 0; i < order.size(); i++) { String id = order.get(i); ModStore.Mod mod = find(id); int at = i;
             row(body, "order:" + id, (i + 1) + ". " + (mod == null ? id : mod.name()), Strings.MODS_MOVE_HINT, () -> {
                 List<Object[]> choices = new ArrayList<>();
@@ -298,20 +360,21 @@ final class ModScreens {
             });
         }
         row(body, "mods:order:save", Strings.MODS_SAVE, Strings.MODS_NEXT, () -> saveOrder(false));
-        row(body, "mods:order:cancel", Strings.CANCEL, Strings.MODS_CANCEL_HINT, () -> { order = null; host.page(Page.LIST); });
+        row(body, "mods:order:cancel", Strings.CANCEL, Strings.MODS_CANCEL_HINT, () -> { clearDraft(); host.page(Page.LIST); });
     }
     private void moveOrder(String id, int direction) {
         if (!host.mutate(() -> moveOrder(id, direction)) || order == null) return;
         int at = order.indexOf(id), next = at + direction;
         if (at >= 0 && next >= 0 && next < order.size()) Collections.swap(order, at, next);
-        host.page(Page.ORDER);
+        scheduleDraft(); host.page(Page.ORDER);
     }
-    private void saveOrder(boolean play) { if (order == null || !host.mutate(() -> saveOrder(play))) return; List<String> changed = order; order = null; playAfterWork = play; ModManager.order(activity, changed); host.page(Page.PROGRESS); }
+    private void saveOrder(boolean play) { if (order == null || !host.mutate(() -> saveOrder(play))) return; List<String> changed = order; clearDraft(); playAfterWork = play; ModManager.order(activity, changed); host.page(Page.PROGRESS); }
     private ModStore.Mod find(String id) { for (ModStore.Mod m : ModManager.catalog) if (m.id.equals(id)) return m; return null; }
-    private void patches(LinearLayout body) throws IOException { ModStore.Mod mod = selected(); if (mod != null) { patchControls(body, mod, false); row(body, "mods:patch-options", Strings.MODS_OPTIONS, Strings.MODS_PATCHES_HINT, () -> editOptions(mod)); row(body, "mods:safety-inputs", Strings.MODS_SAFETY_INPUTS, Strings.MODS_SAFETY_INPUTS_HINT, host::safetyInputs); } }
+    private void patches(LinearLayout body) throws IOException { ModStore.Mod mod = selected(); if (mod != null) { patchControls(body, mod, false); row(body, "mods:patch-options", Strings.MODS_OPTIONS, Strings.MODS_PATCHES_HINT, () -> { if (editing()) resumeDraft(); else editOptions(mod); }); if (!editing()) row(body, "mods:safety-inputs", Strings.MODS_SAFETY_INPUTS, Strings.MODS_SAFETY_INPUTS_HINT, host::safetyInputs); } }
     private void patchControls(LinearLayout body, ModStore.Mod mod, boolean editable) throws IOException {
         List<Object> chosen = ModFiles.list(mod.data.get("chosenPatches"));
-        for (Object p : mod.patches()) {
+        List<Object> patches = mod.patches(); int start = page(body, "patches:" + mod.id, patches.size(), 32);
+        for (int i = start; i < Math.min(start + 32, patches.size()); i++) { Object p = patches.get(i);
             Map<String, Object> patch = ModFiles.object(p); String path = (String) patch.get("path"); boolean compatible = Boolean.TRUE.equals(patch.get("matchesGame")) && ModFiles.list(patch.get("errors")).isEmpty();
             String label = path + " · " + (compatible ? chosen.contains(path) ? Strings.MODS_SELECTED_STATE : Strings.MODS_NOT_SELECTED : Strings.MODS_OTHER_BUILD);
             String hint = patch.get("format") + " · main · " + patch.get("buildId") + "\n" + patch.get("records") + " records" + (ModFiles.list(patch.get("errors")).isEmpty() ? "" : "\n" + ModFiles.json(patch.get("errors")));
@@ -324,11 +387,12 @@ final class ModScreens {
         }
         if (mod.patches().isEmpty()) text(body, Strings.MODS_NO_PATCHES, Theme.TEXT3);
     }
-    private void showConflicts() { if (!host.mutate(this::showConflicts)) return; ModManager.conflicts(activity); host.page(Page.CONFLICTS); }
+    private void showConflicts() { if (editing()) { host.page(Page.CONFLICTS); return; } if (!host.mutate(this::showConflicts)) return; ModManager.conflicts(activity); host.page(Page.CONFLICTS); }
     private void conflicts(LinearLayout body) throws IOException {
         text(body, Strings.MODS_CONFLICTS_HINT, Theme.TEXT2);
-        if (ModManager.busy) text(body, Strings.CHECKING, Theme.TEXT3);
-        Map<String, Object> result = ModManager.diagnostics;
+        if (editing()) { text(body, Strings.MODS_DRAFT_CONFLICTS, Theme.TEXT2); if (draftChecking) text(body, Strings.CHECKING, Theme.TEXT3); row(body, "mods:draft:return", Strings.MODS_KEEP_EDITING, Strings.MODS_UNSAVED_HINT, this::resumeDraft); }
+        else if (ModManager.busy) text(body, Strings.CHECKING, Theme.TEXT3);
+        Map<String, Object> result = editing() ? draftDiagnostics : ModManager.diagnostics;
         for (String kind : Arrays.asList("errors", "warnings")) {
             Object list = result.get(kind); if (!(list instanceof List)) continue;
             for (Object value : ModFiles.list(list)) { Map<String, Object> issue = ModFiles.object(value); String id = String.valueOf(issue.get("modId")); ModStore.Mod owner = find(id); String label = (kind.equals("errors") ? Strings.MODS_BLOCKING : Strings.MODS_WARNING) + issue.get("message"); String hint = issue.get("file") + " · " + issue.get("owner") + " · main+" + issue.get("offset") + "/" + issue.get("length");
@@ -337,7 +401,7 @@ final class ModScreens {
         Object winners = result.get("romfsWinners"); if (winners instanceof List) for (Object value : ModFiles.list(winners)) { Map<String, Object> winner = ModFiles.object(value); text(body, winner.get("path") + "\n" + winner.get("winner") + Strings.MODS_WINS + winner.get("shadowed"), Theme.AMBER); }
         text(body, Strings.MODS_CONFLICT_LIMIT, Theme.TEXT3);
         row(body, "mods:diagnostics", Strings.MODS_COPY_DIAGNOSTICS, Strings.MODS_DIAGNOSTICS_HINT, () -> { ClipboardManager clipboard = activity.getSystemService(ClipboardManager.class); if (clipboard != null) clipboard.setPrimaryClip(ClipData.newPlainText(Strings.MODS, ModFiles.json(result))); host.message(Strings.MODS_COPIED); });
-        row(body, "mods:check-again", Strings.MODS_CHECK, Strings.MODS_NEXT, this::showConflicts);
+        row(body, "mods:check-again", Strings.MODS_CHECK, Strings.MODS_NEXT, () -> { if (editing()) { scheduleDraft(); host.refresh(); } else showConflicts(); });
     }
     private void files(LinearLayout body) {
         EditText query = new EditText(activity); query.setSingleLine(true); query.setText(filter); query.setHint(Strings.MODS_SEARCH); query.setContentDescription(Strings.MODS_SEARCH); query.setTextColor(Theme.TEXT); body.addView(query, Widgets.rowParams(80, 10));
@@ -382,20 +446,23 @@ final class ModScreens {
         if (page == Page.PREVIEW) { host.choice(Strings.MODS_DISCARD, Strings.MODS_CANCEL_HINT,
                 new Object[]{"mods:discard:yes", Strings.MODS_DISCARD, Strings.MODS_CANCEL_HINT, false, (Runnable) () -> work(() -> ModManager.discard(activity))},
                 new Object[]{"mods:discard:no", Strings.MODS_KEEP_EDITING, "", false, (Runnable) () -> host.page(Page.PREVIEW)}); return true; }
+        if (editing() && page != Page.OPTIONS && page != Page.ORDER) { resumeDraft(); return true; }
         if (dirty()) { confirmDirty(false); return true; }
+        if (editing()) clearDraft();
         return false;
     }
-    private boolean dirty() { return page == Page.OPTIONS && draft != null && !ModFiles.json(draft.data).equals(originalDraft) || page == Page.ORDER && order != null && !order.equals(originalOrder); }
+    private boolean dirty() { return draft != null && !ModFiles.json(draft.data).equals(originalDraft) || order != null && !order.equals(originalOrder); }
     private void confirmDirty(boolean play) {
-        boolean options = page == Page.OPTIONS; Page editing = page;
+        boolean options = draft != null;
         host.choice(Strings.MODS_UNSAVED, Strings.MODS_UNSAVED_HINT,
                 new Object[]{"mods:draft:save", play ? Strings.MODS_SAVE_PLAY : Strings.MODS_SAVE, Strings.MODS_NEXT, false, (Runnable) () -> { if (options) saveOptions(play); else saveOrder(play); }},
-                new Object[]{"mods:draft:discard", play ? Strings.MODS_DISCARD_PLAY : Strings.MODS_DISCARD, Strings.MODS_CANCEL_HINT, false, (Runnable) () -> { draft = null; order = null; if (play) host.play(false); else host.page(options ? Page.DETAIL : Page.LIST); }},
-                new Object[]{"mods:draft:keep", Strings.MODS_KEEP_EDITING, "", false, (Runnable) () -> host.page(editing)});
+                new Object[]{"mods:draft:discard", play ? Strings.MODS_DISCARD_PLAY : Strings.MODS_DISCARD, Strings.MODS_CANCEL_HINT, false, (Runnable) () -> { if (draft != null) selected = draft.id; clearDraft(); if (play) host.play(false); else host.page(options ? Page.DETAIL : Page.LIST); }},
+                new Object[]{"mods:draft:keep", Strings.MODS_KEEP_EDITING, "", false, (Runnable) this::resumeDraft});
     }
     void plus() {
         if (dirty()) { confirmDirty(true); return; }
         if (ModManager.pending()) { host.message(Strings.MODS_FINISH_IMPORT); return; }
+        clearDraft();
         host.play(false);
     }
 }

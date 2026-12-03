@@ -1662,7 +1662,9 @@ public final class SetupActivity extends Activity implements SetupService.Listen
                 }
                 if (screen == Screen.CHOICE && next == Screen.MOD_DETAIL) while (!history.isEmpty() && history.peek() == Screen.MOD_OPTIONS) history.pop();
                 if (screen == Screen.CHOICE && next == Screen.MODS) while (!history.isEmpty() && (history.peek() == Screen.MOD_OPTIONS || history.peek() == Screen.MOD_ORDER)) history.pop();
-                if (screen != Screen.MOD_IMPORT_PROGRESS && screen != Screen.MOD_IMPORT_PREVIEW && !history.isEmpty() && history.peek() == next) { back(); return; }
+                if (screen != Screen.MOD_IMPORT_PROGRESS && screen != Screen.MOD_IMPORT_PREVIEW && !history.isEmpty() && history.peek() == next) {
+                    screen = history.pop(); note = ""; noteOk = false; restoreFocus = focusMemory.remove(screen); render(); return;
+                }
                 if (next == Screen.MODS) while (!history.isEmpty() && (history.peek() == Screen.MODS || history.peek().name().startsWith("MOD_"))) history.pop();
                 go(next);
             }

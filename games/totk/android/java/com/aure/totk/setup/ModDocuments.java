@@ -9,7 +9,6 @@ import android.os.CancellationSignal;
 import android.os.ParcelFileDescriptor;
 import android.provider.DocumentsContract;
 import java.io.*;
-import java.nio.file.*;
 import java.util.*;
 
 /** SAF is an import source only. Provider identifiers and display names never become trusted absolute paths. */
@@ -25,13 +24,10 @@ final class ModDocuments {
     static void stage(Context context, Uri uri, boolean tree, ModImport.Session session) throws IOException {
         ContentResolver resolver = context.getContentResolver();
         if (!tree) {
-            File direct = FileAccess.directFile(context, uri, -1);
-            if (direct != null) ModImport.addZip(session, Files.newInputStream(direct.toPath(), LinkOption.NOFOLLOW_LINKS));
-            else { CancellationSignal signal = new CancellationSignal(); session.cancel.signal(signal::cancel); try { ModImport.addZip(session, open(resolver, uri, signal)); } finally { session.cancel.signal(null); } }
+            CancellationSignal signal = new CancellationSignal(); session.cancel.signal(signal::cancel);
+            try { ModImport.addZip(session, open(resolver, uri, signal)); } finally { session.cancel.signal(null); }
             return;
         }
-        String path = FileAccess.granted() ? FileAccess.treePath(context, uri) : null;
-        if (path != null) { File root = new File(path); ModImport.addTree(session, root, root.getName().equalsIgnoreCase("romfs")); return; }
         String rootName = name(resolver, uri, true);
         String prefix = rootName.equalsIgnoreCase("romfs") ? "romfs" : rootName.equalsIgnoreCase("exefs") ? "exefs" : "";
         CancellationSignal signal = new CancellationSignal(); session.cancel.signal(signal::cancel);

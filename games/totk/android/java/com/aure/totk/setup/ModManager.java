@@ -136,6 +136,31 @@ final class ModManager {
     static void conflicts(Context context) {
         run(context, "Checking conflicts", true, null, (store, token, progress) -> { diagnostics = store.preflight(store.load(), false, token, progress); });
     }
+    static void checkDraft(Context owner, List<ModStore.Mod> snapshot, java.util.function.BooleanSupplier currentDraft, java.util.function.Consumer<Map<String, Object>> done) {
+        Context context = owner.getApplicationContext(); File game = StorageLocation.gameDir(context);
+        ModLaunch.QUEUE.execute(() -> {
+            if (!currentDraft.getAsBoolean()) return;
+            Map<String, Object> result;
+            try {
+                ModLaunch.Storage identity = new ModLaunch.Storage(game);
+                ModStore store = new ModStore(game, nativeApi == null ? new ModNative(context) : nativeApi);
+                result = ModLaunch.locked(context.getFilesDir(), () -> {
+                    identity.check(StorageLocation.gameDir(context));
+                    if (SetupService.status.running || !InstallState.gameState(context).free()) throw new IOException("Close the game before checking draft conflicts");
+                }, () -> {
+                    if (!currentDraft.getAsBoolean()) return null;
+                    List<ModStore.Mod> current = store.load();
+                    if (current.size() != snapshot.size()) throw new IOException("The mod list changed; reopen this draft");
+                    Map<String, Object> revisions = new HashMap<>(); for (ModStore.Mod mod : current) revisions.put(mod.id, mod.data.get("revision"));
+                    for (ModStore.Mod mod : snapshot) if (!Objects.equals(revisions.get(mod.id), mod.data.get("revision"))) throw new IOException("A mod changed; reopen this draft");
+                    return store.checkDraft(snapshot);
+                });
+            } catch (IOException | RuntimeException failed) {
+                result = ModFiles.map("ok", false, "errors", List.of(ModFiles.map("code", "draft", "message", failed.getMessage())), "warnings", List.of());
+            }
+            if (result != null && currentDraft.getAsBoolean()) done.accept(result);
+        });
+    }
     static void migrate(Context context) {
         run(context, "Migrating existing mods", true, null, (store, token, progress) -> { store.migrate(token, progress); catalog = store.load(); });
     }

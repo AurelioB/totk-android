@@ -3,7 +3,6 @@ package com.aure.totk.setup;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
-import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.util.*;
 import java.util.zip.*;
@@ -33,6 +32,11 @@ final class ModImport {
         private final Set<String> directories = new HashSet<>(), outputs = new HashSet<>();
         private final byte[] buffer = new byte[64 << 10];
         long bytes; int ignored, count;
+        interface Mover { boolean move(File from, File to, ModLocal.Node source) throws IOException; }
+        Mover mover = (from, to, source) -> { File anchored = source == null ? from : new File(source.sourcePath); if (Files.isDirectory(anchored.toPath(), LinkOption.NOFOLLOW_LINKS)) ModFiles.move(anchored, to); else ModFiles.movePayload(anchored, to); return true; };
+        void move(File from, File to) throws IOException { mover.move(from, to, null); }
+        interface Check { void check() throws IOException; }
+        Check beforeCommit = () -> {};
         boolean retained;
         Session(File version, String source, ModFiles.Cancel cancel, ModFiles.Progress progress) throws IOException {
             this.source = source; this.cancel = cancel; this.progress = progress;
@@ -65,24 +69,27 @@ final class ModImport {
             String name = parts[parts.length - 1];
             return name.equals("info.json") || name.endsWith(".tkproj") || name.equals("manifest.tsv");
         }
-        /** Owns neither source nor the source URI. All inflated bytes, including ignored entries, share the budget. */
-        /** Existing local legacy bytes need no second GB-scale copy on link-capable filesystems. */
-        void addLegacy(String path, File source) throws IOException {
-            ModFiles.path(path);
-            BasicFileAttributes attrs = Files.readAttributes(source.toPath(), BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-            if (!attrs.isRegularFile() || attrs.isSymbolicLink()) throw new ModFiles.Invalid("link_or_special", path);
-            if (!wanted(path)) { try (InputStream in = new FileInputStream(source)) { add(path, in); } return; }
+        /** Migration uses durable, journalled renames; only filesystems that cannot rename need a copy. */
+        void addLegacy(String path, File source) throws IOException { ModLocal.file(source, node -> addLegacy(path, source, node)); }
+        void addLegacy(String path, File source, ModLocal.Node node) throws IOException {
+            node.regular();
+            if (!wanted(path)) { try (InputStream in = node.stream()) { add(path, in); } return; }
+            path = entry(path, false);
+            if (files.size() == MAX_FILES || node.stat.st_size > MAX_BYTES - bytes) throw new ModFiles.Invalid("too_big", "Legacy import exceeds content limits");
+            if (metadata(path) && node.stat.st_size > ModFiles.JSON_LIMIT || patch(path) && node.stat.st_size > 1 << 20) throw new ModFiles.Invalid("metadata", path + " exceeds 1 MiB");
+            MessageDigest sha = ModFiles.digest(); long size = 0;
+            try (InputStream in = node.stream()) {
+                cancel.attach(in);
+                for (int n; (n = in.read(buffer)) != -1;) { cancel.check(); bytes += n; size += n; if (bytes > MAX_BYTES) throw new ModFiles.Invalid("too_big", path); sha.update(buffer, 0, n); progress.update("Checking legacy files", bytes, files.size(), path); }
+            } finally { cancel.attach(null); }
+            if (metadata(path) && size > ModFiles.JSON_LIMIT || patch(path) && size > 1 << 20) throw new ModFiles.Invalid("metadata", path + " exceeds 1 MiB");
+            String digest = ModFiles.hex(sha.digest());
             File target = ModFiles.child(raw, canonical(path)); ModFiles.mkdir(target.getParentFile());
-            try { Files.createLink(target.toPath(), source.toPath()); }
-            catch (UnsupportedOperationException | FileSystemException unavailable) { try (InputStream in = new FileInputStream(source)) { add(path, in); } return; }
-            entry(path, false);
-            if (files.size() == MAX_FILES || attrs.size() > MAX_BYTES - bytes) throw new ModFiles.Invalid("too_big", "Legacy import exceeds content limits");
-            if (metadata(path) && attrs.size() > ModFiles.JSON_LIMIT || patch(path) && attrs.size() > 1 << 20) throw new ModFiles.Invalid("metadata", path + " exceeds 1 MiB");
-            MessageDigest sha = ModFiles.digest();
-            try (InputStream in = Files.newInputStream(source.toPath(), LinkOption.NOFOLLOW_LINKS)) {
-                for (int n; (n = in.read(buffer)) != -1;) { cancel.check(); bytes += n; if (bytes > MAX_BYTES) throw new ModFiles.Invalid("too_big", path); sha.update(buffer, 0, n); progress.update("Checking legacy files", bytes, files.size(), path); }
-            }
-            files.add(new Entry(canonical(path), ModFiles.hex(sha.digest()), attrs.size()));
+            boolean renamed = mover.move(source, target, node);
+            if (renamed) node.verifyMoved(target);
+            else if (!ModFiles.sha(target, cancel).equals(digest)) throw new ModFiles.Invalid("source_changed", path);
+            try (java.nio.channels.FileChannel channel = java.nio.channels.FileChannel.open(target.toPath(), StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) { channel.force(true); }
+            files.add(new Entry(canonical(path), digest, size));
         }
         void add(String path, InputStream in) throws IOException { add(path, in, null); }
         private void add(String path, InputStream in, ZipEntry zip) throws IOException {
@@ -134,22 +141,8 @@ final class ModImport {
     static void addTree(Session session, File root, boolean selectedRomfs) throws IOException {
         addTree(session, root, selectedRomfs, false);
     }
-    static void addTree(Session session, File root, boolean selectedRomfs, boolean legacyLinks) throws IOException {
-        if (Files.isSymbolicLink(root.toPath())) throw new ModFiles.Invalid("link", root.toString());
-        Files.walkFileTree(root.toPath(), new SimpleFileVisitor<Path>() {
-            private String relative(Path path) { String p = root.toPath().relativize(path).toString().replace(File.separatorChar, '/'); return selectedRomfs ? "romfs/" + p : root.getName().equalsIgnoreCase("exefs") ? "exefs/" + p : p; }
-            @Override public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
-                session.cancel.check(); if (!dir.equals(root.toPath())) session.directory(relative(dir)); return FileVisitResult.CONTINUE;
-            }
-            @Override public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
-                if (!attrs.isRegularFile() || attrs.isSymbolicLink()) throw new ModFiles.Invalid("link_or_special", relative(file));
-                if (legacyLinks) { session.addLegacy(relative(file), file.toFile()); return FileVisitResult.CONTINUE; }
-                try (InputStream in = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) { session.cancel.attach(in); session.add(relative(file), in); }
-                finally { session.cancel.attach(null); }
-                return FileVisitResult.CONTINUE;
-            }
-            @Override public FileVisitResult visitFileFailed(Path file, IOException error) throws IOException { throw error; }
-        });
+    static void addTree(Session session, File root, boolean selectedRomfs, boolean legacyMoves) throws IOException {
+        ModLocal.tree(session, root, selectedRomfs, legacyMoves);
     }
     /** ZipFile needs seekable bytes to authenticate Unix types in the central directory before any extraction. */
     static void addZip(Session session, InputStream source) throws IOException {
@@ -177,6 +170,28 @@ final class ModImport {
     private static int u16(RandomAccessFile f) throws IOException { return f.readUnsignedByte() | f.readUnsignedByte() << 8; }
     private static long u32(RandomAccessFile f) throws IOException { return u16(f) | (long) u16(f) << 16; }
     private static long u64(RandomAccessFile f) throws IOException { long lo = u32(f), hi = u32(f); if (hi > 0x7fffffffL) throw new ModFiles.Invalid("bad_zip", "ZIP64 overflow"); return lo | hi << 32; }
+    private static long extras(RandomAccessFile f, long start, int length, boolean size64, boolean compressed64, boolean offset64, long local) throws IOException {
+        long end = start + length; f.seek(start);
+        while (f.getFilePointer() < end) {
+            if (end - f.getFilePointer() < 4) throw new ModFiles.Invalid("bad_zip", "Truncated extra field");
+            int kind = u16(f), size = u16(f); long data = f.getFilePointer(), next = data + size;
+            if (next > end) throw new ModFiles.Invalid("bad_zip", "Extra field bounds");
+            if (kind == 0x000d && size > 12) throw new ModFiles.Invalid("link_or_special", "Unix ZIP link extra field");
+            if (kind == 0x756e) {
+                if (size < 14) throw new ModFiles.Invalid("bad_zip", "ASi Unix extra field");
+                f.seek(data + 4); int type = u16(f) & 0170000;
+                if (size > 14 || type != 0 && type != 0100000 && type != 0040000) throw new ModFiles.Invalid("link_or_special", "ASi Unix ZIP link extra field");
+            }
+            if (kind == 1 && offset64) {
+                long at = data + (size64 ? 8 : 0) + (compressed64 ? 8 : 0);
+                if (at + 8 > next) throw new ModFiles.Invalid("bad_zip", "ZIP64 entry offset");
+                f.seek(at); local = u64(f); offset64 = false;
+            }
+            f.seek(next);
+        }
+        if (offset64) throw new ModFiles.Invalid("bad_zip", "Missing ZIP64 entry offset");
+        return local;
+    }
     private static void checkDirectory(File archive, ModFiles.Cancel cancel) throws IOException {
         try (RandomAccessFile f = new RandomAccessFile(archive, "r")) {
             long end = -1;
@@ -206,6 +221,14 @@ final class ModImport {
                 int type = (int) (attrs >>> 16) & 0170000;
                 if (disk != 0 || (made >>> 8 == 3 && type != 0 && type != 0100000 && type != 0040000)) throw new ModFiles.Invalid("link_or_special", "Archive entry " + i);
                 long next = at + 46 + name + extra + comment; if (next > directoryEnd || name == 0) throw new ModFiles.Invalid("bad_zip", "Entry length");
+                f.seek(at + 20); boolean compressed64 = u32(f) == 0xffffffffL, size64 = u32(f) == 0xffffffffL;
+                f.seek(at + 42); long local = u32(f);
+                local = extras(f, at + 46 + name, extra, size64, compressed64, local == 0xffffffffL, local);
+                if (local > start - 30) throw new ModFiles.Invalid("bad_zip", "Local entry bounds");
+                f.seek(local); if (u32(f) != 0x04034b50L) throw new ModFiles.Invalid("bad_zip", "Local entry");
+                f.seek(local + 26); int localName = u16(f), localExtra = u16(f);
+                if (local + 30 + localName + localExtra > start) throw new ModFiles.Invalid("bad_zip", "Local extra bounds");
+                extras(f, local + 30 + localName, localExtra, false, false, false, 0);
                 f.seek(next);
             }
             if (f.getFilePointer() != directoryEnd) throw new ModFiles.Invalid("bad_zip", "Directory trailing data");
