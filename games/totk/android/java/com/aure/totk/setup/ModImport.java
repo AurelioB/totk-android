@@ -57,6 +57,24 @@ final class ModImport {
             return name.equals("info.json") || name.endsWith(".tkproj") || name.equals("manifest.tsv");
         }
         /** Owns neither source nor the source URI. All inflated bytes, including ignored entries, share the budget. */
+        /** Existing local legacy bytes need no second GB-scale copy on link-capable filesystems. */
+        void addLegacy(String path, File source) throws IOException {
+            ModFiles.path(path);
+            BasicFileAttributes attrs = Files.readAttributes(source.toPath(), BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            if (!attrs.isRegularFile() || attrs.isSymbolicLink()) throw new ModFiles.Invalid("link_or_special", path);
+            if (!wanted(path)) { try (InputStream in = new FileInputStream(source)) { add(path, in); } return; }
+            File target = ModFiles.child(raw, canonical(path)); ModFiles.mkdir(target.getParentFile());
+            try { Files.createLink(target.toPath(), source.toPath()); }
+            catch (UnsupportedOperationException | FileSystemException unavailable) { try (InputStream in = new FileInputStream(source)) { add(path, in); } return; }
+            entry(path, false);
+            if (files.size() == MAX_FILES || attrs.size() > MAX_BYTES - bytes) throw new ModFiles.Invalid("too_big", "Legacy import exceeds content limits");
+            if (metadata(path) && attrs.size() > ModFiles.JSON_LIMIT || patch(path) && attrs.size() > 1 << 20) throw new ModFiles.Invalid("metadata", path + " exceeds 1 MiB");
+            MessageDigest sha = ModFiles.digest();
+            try (InputStream in = Files.newInputStream(source.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+                for (int n; (n = in.read(buffer)) != -1;) { cancel.check(); bytes += n; if (bytes > MAX_BYTES) throw new ModFiles.Invalid("too_big", path); sha.update(buffer, 0, n); progress.update("Checking legacy files", bytes, files.size(), path); }
+            }
+            files.add(new Entry(canonical(path), ModFiles.hex(sha.digest()), attrs.size()));
+        }
         void add(String path, InputStream in) throws IOException { add(path, in, null); }
         private void add(String path, InputStream in, ZipEntry zip) throws IOException {
             path = entry(path, false);
@@ -92,6 +110,9 @@ final class ModImport {
         return String.join("/", parts);
     }
     static void addTree(Session session, File root, boolean selectedRomfs) throws IOException {
+        addTree(session, root, selectedRomfs, false);
+    }
+    static void addTree(Session session, File root, boolean selectedRomfs, boolean legacyLinks) throws IOException {
         if (Files.isSymbolicLink(root.toPath())) throw new ModFiles.Invalid("link", root.toString());
         Files.walkFileTree(root.toPath(), new SimpleFileVisitor<Path>() {
             private String relative(Path path) { String p = root.toPath().relativize(path).toString().replace(File.separatorChar, '/'); return selectedRomfs ? "romfs/" + p : p; }
@@ -100,6 +121,7 @@ final class ModImport {
             }
             @Override public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
                 if (!attrs.isRegularFile() || attrs.isSymbolicLink()) throw new ModFiles.Invalid("link_or_special", relative(file));
+                if (legacyLinks) { session.addLegacy(relative(file), file.toFile()); return FileVisitResult.CONTINUE; }
                 try (InputStream in = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) { session.cancel.attach(in); session.add(relative(file), in); }
                 finally { session.cancel.attach(null); }
                 return FileVisitResult.CONTINUE;

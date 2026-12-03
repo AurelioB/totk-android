@@ -56,6 +56,7 @@ final class ModFiles {
     static void syncDir(File dir) throws IOException { try (FileChannel channel = FileChannel.open(dir.toPath(), StandardOpenOption.READ)) { channel.force(true); } }
     static void move(File from, File to) throws IOException { Files.move(from.toPath(), to.toPath(), StandardCopyOption.ATOMIC_MOVE); syncDir(to.getParentFile()); }
     static void atomic(File target, String text) throws IOException {
+        if (target.getName().endsWith(".json") && text.getBytes(StandardCharsets.UTF_8).length > JSON_LIMIT) throw new Invalid("metadata", "JSON exceeds 1 MiB: " + target.getName());
         mkdir(target.getParentFile()); File temp = new File(target.getPath() + ".tmp");
         try {
             try (FileOutputStream out = new FileOutputStream(temp)) { out.write(text.getBytes(StandardCharsets.UTF_8)); out.getFD().sync(); }

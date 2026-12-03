@@ -1,0 +1,215 @@
+package com.aure.totk.setup;
+
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.util.*;
+
+/** Desired state and crash recovery. Callers serialize operations and hold the game slot through publication/start. */
+final class ModStore {
+    static final String TITLE = "0100F2C0115B6000", VERSION = "1.4.3";
+    interface Native {
+        Map<String, Object> preflight(File game, File plan) throws IOException;
+        Map<String, Object> inspect(File game, File patch) throws IOException;
+        void prepare(File game, ModFiles.Cancel cancel, ModFiles.Progress progress) throws IOException;
+    }
+    static final class Mod {
+        final Map<String, Object> data;
+        final String id;
+        String error = "";
+        Mod(Map<String, Object> data) throws IOException { this.data = data; id = ModFiles.string(data, "id"); ModFiles.id(id); }
+        String name() { return String.valueOf(data.get("name")); }
+        boolean enabled() { return Boolean.TRUE.equals(data.get("enabled")) && error.isEmpty(); }
+        long bytes() { return ((Number) data.getOrDefault("sizeBytes", 0L)).longValue(); }
+        int order() { return ((Number) data.getOrDefault("order", Long.MAX_VALUE)).intValue(); }
+        Mod copy() throws IOException { return new Mod(ModFiles.object(ModFiles.parse(ModFiles.json(data)))); }
+        List<Object> groups() throws IOException { return ModFiles.list(data.get("optionGroups")); }
+        List<Object> patches() throws IOException { return ModFiles.list(data.get("patches")); }
+        List<String> roots() throws IOException {
+            List<Map<String, Object>> choices = new ArrayList<>(); Map<String, Object> chosen = ModFiles.object(data.get("chosenOptions"));
+            for (Object g : groups()) {
+                Map<String, Object> group = ModFiles.object(g); String gid = ModFiles.string(group, "id"); List<Object> selected = ModFiles.list(chosen.get(gid));
+                int n = selected.size(); long min = ModFiles.number(group, "minSelected"), max = ModFiles.number(group, "maxSelected");
+                if (min < 0 || max < min || max > 256 || n < min || n > max || new HashSet<>(selected).size() != n)
+                    throw new ModFiles.Invalid("options_required", name() + " — " + group.get("name") + ": choose " + min + "–" + max);
+                Set<String> allowed = new HashSet<>();
+                for (Object o : ModFiles.list(group.get("options"))) { Map<String, Object> option = ModFiles.object(o); String oid = ModFiles.string(option, "id"); allowed.add(oid); if (selected.contains(oid)) choices.add(ModFiles.map("path", ModFiles.string(option, "root"), "group", ModFiles.number(group, "priority"), "priority", ModFiles.number(option, "priority"))); }
+                if (!allowed.containsAll(selected)) throw new ModFiles.Invalid("metadata", "Unknown choice in " + gid);
+            }
+            choices.sort((a, b) -> { int g = Long.compare((Long) b.get("group"), (Long) a.get("group")); if (g != 0) return g; int p = Long.compare((Long) b.get("priority"), (Long) a.get("priority")); return p != 0 ? p : ModFiles.UTF8.compare((String) a.get("path"), (String) b.get("path")); });
+            List<String> roots = new ArrayList<>(); for (Map<String, Object> c : choices) roots.add(ModFiles.path((String) c.get("path"))); roots.add("base"); return roots;
+        }
+        void defaults() throws IOException {
+            Map<String, Object> selected = new LinkedHashMap<>();
+            for (Object g : groups()) { Map<String, Object> group = ModFiles.object(g); List<Object> ids = new ArrayList<>(); for (Object o : ModFiles.list(group.get("options"))) { Map<String, Object> option = ModFiles.object(o); if (Boolean.TRUE.equals(option.get("defaultSelected"))) ids.add(option.get("id")); } selected.put((String) group.get("id"), ids); }
+            data.put("chosenOptions", selected); List<Object> patches = new ArrayList<>(); for (Object p : patches()) { Map<String, Object> patch = ModFiles.object(p); if (Boolean.TRUE.equals(patch.get("defaultSelected"))) patches.add(patch.get("path")); } data.put("chosenPatches", patches);
+        }
+    }
+    final File game, root;
+    final Native nativeApi;
+    ModStore(File game, Native nativeApi) { this.game = game; root = new File(game, "mods/v143"); this.nativeApi = nativeApi; }
+    List<Mod> load() throws IOException {
+        List<Mod> mods = new ArrayList<>(); if (!root.exists()) return mods;
+        if (Files.isSymbolicLink(root.toPath())) throw new ModFiles.Invalid("link", root.toString());
+        File[] dirs = root.listFiles(); if (dirs == null) throw new IOException("Cannot list mods on selected storage");
+        for (File dir : dirs) {
+            if (dir.getName().startsWith(".") || dir.getName().equals("active.txt") || dir.getName().equals("active.txt.tmp")) continue;
+            if (!dir.isDirectory() && !Files.isSymbolicLink(dir.toPath())) continue;
+            if (!dir.getName().matches("[a-z0-9-]{1,40}") && !new File(dir, "mod.json").exists()) continue;
+            if (dir.getName().equals("romfs") || dir.getName().equals("exefs")) continue;
+            Mod mod;
+            try { ModFiles.id(dir.getName()); mod = new Mod(ModFiles.read(ModFiles.child(dir, "mod.json"))); validate(mod, false); if (!mod.id.equals(dir.getName())) throw new IOException("Identifier differs from folder"); }
+            catch (IOException | RuntimeException malformed) {
+                // Non-managed attachments and legacy content are represented separately, never activated by scanning.
+                mod = new Mod(ModFiles.map("id", safeId(dir.getName()), "name", dir.getName(), "enabled", false, "order", Long.MAX_VALUE, "sizeBytes", 0L));
+                mod.error = "Quarantined: " + malformed.getMessage(); mod.data.put("quarantinedFolder", dir.getName());
+            }
+            mods.add(mod); if (mods.size() > 256) throw new ModFiles.Invalid("too_many", "At most 256 installed mods");
+        }
+        mods.sort(Comparator.comparingInt(Mod::order).thenComparing(m -> m.id, ModFiles.UTF8)); return mods;
+    }
+    private static String safeId(String name) { return name.matches("[a-z0-9-]{1,40}") ? name : "quarantine-" + ModFiles.sha(name).substring(0, 24); }
+    static void validate(Mod mod, boolean choices) throws IOException {
+        Map<String, Object> d = mod.data;
+        if (ModFiles.number(d, "schema") != 1 || !TITLE.equals(d.get("titleId")) || !VERSION.equals(d.get("gameVersion")) || ModFiles.number(d, "revision") < 1
+                || ModFiles.number(d, "order") < 0 || ModFiles.number(d, "sizeBytes") < 0 || ModFiles.number(d, "fileCount") < 0 || ModFiles.number(d, "fileCount") > ModImport.MAX_FILES)
+            throw new ModFiles.Invalid("metadata", "Invalid schema/title/version/count");
+        String name = ModFiles.string(d, "name"); if (name.trim().isEmpty() || name.length() > 256) throw new ModFiles.Invalid("metadata", "Name must be 1–256 characters");
+        ModFiles.bool(d, "enabled");
+        if (mod.groups().size() > 64 || mod.patches().size() > 1024) throw new ModFiles.Invalid("metadata", "Too many options or patches");
+        Set<String> declared = new HashSet<>(); declared.add("base");
+        for (Object g : mod.groups()) {
+            Map<String, Object> group = ModFiles.object(g); String gid = ModFiles.string(group, "id"); ModFiles.id(gid);
+            List<Object> options = ModFiles.list(group.get("options")); if (options.size() > 256) throw new ModFiles.Invalid("metadata", "Too many choices");
+            Set<String> ids = new HashSet<>();
+            for (Object o : options) { Map<String, Object> option = ModFiles.object(o); String oid = ModFiles.string(option, "id"); ModFiles.id(oid); if (!ids.add(oid)) throw new ModFiles.Invalid("metadata", "Duplicate option"); String path = ModFiles.string(option, "root"); if (!path.equals("options/" + gid + "/" + oid) || !declared.add(path)) throw new ModFiles.Invalid("metadata", "Invalid option root"); }
+        }
+        for (Object r : ModFiles.list(d.get("romfsRoots"))) { Map<String, Object> row = ModFiles.object(r); String p = ModFiles.string(row, "path"); if (!p.endsWith("/romfs") || !declared.contains(p.substring(0, p.length() - 6))) throw new ModFiles.Invalid("metadata", "Undeclared root"); digest(ModFiles.string(row, "sha256")); }
+        for (Object p : mod.patches()) { Map<String, Object> row = ModFiles.object(p); String path = ModFiles.path(ModFiles.string(row, "path")); int sep = path.lastIndexOf("/exefs/"); if (sep < 0 || !declared.contains(path.substring(0, sep))) throw new ModFiles.Invalid("metadata", "Undeclared patch root"); digest(ModFiles.string(row, "sha256")); }
+        if (choices) mod.roots();
+    }
+    private static void digest(String s) throws IOException { if (!s.matches("[0-9a-f]{64}")) throw new ModFiles.Invalid("metadata", "Invalid digest"); }
+    /** A complete committed journal is the roll-forward decision, including multi-mod installs/reorders. */
+    void transaction(List<Mod> changed, List<String> installs) throws IOException {
+        ModFiles.mkdir(root); List<Object> records = new ArrayList<>();
+        for (Mod mod : changed) { validate(mod, false); records.add(mod.data); }
+        Map<String, Object> journal = ModFiles.map("schema", 1L, "committed", false, "records", records, "installs", installs);
+        File file = new File(root, ".transaction.json"); ModFiles.atomic(file, ModFiles.json(journal));
+        journal.put("committed", true); ModFiles.atomic(file, ModFiles.json(journal)); finishJournal(journal);
+    }
+    private void finishJournal(Map<String, Object> journal) throws IOException {
+        for (Object value : ModFiles.list(journal.get("installs"))) {
+            String id = (String) value; ModFiles.id(id); File incoming = new File(root, ".installing-" + id), target = new File(root, id);
+            File old = new File(root, ".old-" + id);
+            if (incoming.isDirectory()) {
+                if (target.exists() && !old.exists()) ModFiles.move(target, old);
+                if (!target.exists()) ModFiles.move(incoming, target);
+            }
+            if (!target.isDirectory()) throw new IOException("Committed install missing: " + id);
+        }
+        for (Object value : ModFiles.list(journal.get("records"))) { Mod mod = new Mod(ModFiles.object(value)); validate(mod, false); File dir = ModFiles.child(root, mod.id); if (!dir.isDirectory()) throw new IOException("Committed mod missing: " + mod.id); ModFiles.atomic(new File(dir, "mod.json"), ModFiles.json(mod.data)); }
+        Files.deleteIfExists(new File(root, "active.txt").toPath()); Files.delete(new File(root, ".transaction.json").toPath()); ModFiles.syncDir(root);
+    }
+    void recover() throws IOException {
+        recoverMigration(); if (!root.exists()) return;
+        File journal = new File(root, ".transaction.json");
+        if (journal.exists()) { Map<String, Object> j = ModFiles.read(journal); if (Boolean.TRUE.equals(j.get("committed"))) finishJournal(j); else { Files.delete(journal.toPath()); ModFiles.syncDir(root); } }
+        File[] children = root.listFiles(); if (children == null) throw new IOException("Cannot recover mod storage");
+        for (File child : children) if (child.getName().startsWith(".old-")) {
+            String id = child.getName().substring(5); ModFiles.id(id); File target = new File(root, id);
+            if (!target.exists()) ModFiles.move(child, target); else ModFiles.delete(child);
+        }
+        for (File child : children) if (child.getName().startsWith(".installing-") || child.getName().startsWith(".deleting-")) { try { ModFiles.delete(child); } catch (IOException cleanup) { if (child.getName().startsWith(".installing-")) throw cleanup; } }
+    }
+    void save(List<Mod> all) throws IOException {
+        List<Mod> changed = new ArrayList<>();
+        for (int i = 0; i < all.size(); i++) { Mod mod = all.get(i); if (!mod.error.isEmpty()) continue; Mod draft = mod.copy(); draft.data.put("order", (long) i); draft.data.put("revision", ModFiles.number(draft.data, "revision") + 1); if (draft.enabled()) validate(draft, true); changed.add(draft); }
+        transaction(changed, Collections.emptyList());
+    }
+    boolean delete(Mod mod) throws IOException {
+        String folder = mod.error.isEmpty() ? mod.id : ModFiles.string(mod.data, "quarantinedFolder"); ModFiles.path(folder); if (folder.contains("/")) throw new IOException("Invalid quarantine folder");
+        File from = ModFiles.child(root, folder), tombstone = new File(root, ".deleting-" + ModFiles.newId()); ModFiles.move(from, tombstone);
+        Files.deleteIfExists(new File(root, "active.txt").toPath()); ModFiles.syncDir(root);
+        try { ModFiles.delete(tombstone); return true; } catch (IOException pending) { return false; }
+    }
+    String plan(List<Mod> mods, boolean vanilla) throws IOException {
+        StringBuilder body = new StringBuilder(); int roots = 0, files = 0; long patchBytes = 0, records = 0;
+        if (!vanilla) {
+            if (legacy()) throw new ModFiles.Invalid("legacy", "Review Existing manually installed mods before starting");
+            if (mods.size() > 256) throw new ModFiles.Invalid("too_many", "At most 256 mods");
+            for (Mod mod : mods) {
+                if (!mod.error.isEmpty()) throw new ModFiles.Invalid("metadata", mod.name() + ": " + mod.error);
+                if (!mod.enabled()) continue; validate(mod, true); Set<String> selected = new LinkedHashSet<>(mod.roots()); Set<Object> chosen = new HashSet<>(ModFiles.list(mod.data.get("chosenPatches"))); Set<Object> seen = new HashSet<>(); int usable = 0;
+                for (String rootPath : selected) {
+                    for (Object r : ModFiles.list(mod.data.get("romfsRoots"))) { Map<String, Object> row = ModFiles.object(r); String p = ModFiles.string(row, "path"); if (!p.equals(rootPath + "/romfs")) continue;
+                        if (++roots > 1024 || (files += (int) ModFiles.number(row, "files")) > ModImport.MAX_FILES) throw new ModFiles.Invalid("too_many", "Launch exceeds 1024 roots / 200,000 files");
+                        body.append("romfs\t").append(mod.id).append('\t').append(mod.id).append('/').append(p).append('\t').append(ModFiles.string(row, "sha256")).append('\n'); usable++;
+                    }
+                    for (Object p : mod.patches()) { Map<String, Object> row = ModFiles.object(p); String path = ModFiles.string(row, "path"); if (!path.startsWith(rootPath + "/exefs/") || !chosen.contains(path)) continue; seen.add(path);
+                        if (!Boolean.TRUE.equals(row.get("matchesGame")) || !ModFiles.list(row.get("errors")).isEmpty()) throw new ModFiles.Invalid("patch", mod.name() + ": " + path + " is incompatible");
+                        String format = ModFiles.string(row, "format"), bid = ModFiles.string(row, "buildId"); if (!Arrays.asList("ips", "ips32", "pchtxt").contains(format) || !bid.matches("[0-9a-fA-F]{64}")) throw new ModFiles.Invalid("patch", "Invalid patch identity");
+                        patchBytes += ModFiles.number(row, "bytes"); records += ModFiles.number(row, "records"); if (patchBytes > 64L << 20 || records > 65536) throw new ModFiles.Invalid("patch_limit", "Selected set exceeds 64 MiB / 65,536 records");
+                        body.append("patch\t").append(mod.id).append('\t').append(mod.id).append('/').append(path).append('\t').append(ModFiles.string(row, "sha256")).append('\t').append(format).append('\t').append(bid.toLowerCase(Locale.ROOT)).append('\n'); usable++;
+                    }
+                }
+                // Choices can disable patches in an inactive root without erasing the saved preference.
+                Set<Object> known = new HashSet<>(); for (Object p : mod.patches()) known.add(ModFiles.object(p).get("path")); if (!known.containsAll(chosen)) throw new ModFiles.Invalid("metadata", "Unknown selected patch");
+                if (usable == 0) throw new ModFiles.Invalid("options_required", mod.name() + ": select compatible content in Options");
+            }
+        }
+        StringBuilder identity = new StringBuilder(vanilla ? "vanilla\n" : "desired\n"); if (!vanilla) for (Mod mod : mods) identity.append(ModFiles.json(mod.data)).append('\n'); identity.append(body);
+        String plan = "TOTKMODS1\t" + TITLE + "\t" + VERSION + "\t" + ModFiles.sha(identity.toString()) + "\n" + body;
+        if (plan.getBytes(StandardCharsets.UTF_8).length > 1 << 20) throw new ModFiles.Invalid("too_big", "Launch plan exceeds 1 MiB"); return plan;
+    }
+    Map<String, Object> preflight(List<Mod> mods, boolean vanilla, ModFiles.Cancel cancel, ModFiles.Progress progress) throws IOException {
+        ModFiles.mkdir(root); File candidate = new File(root, ".candidate.txt");
+        try { ModFiles.atomic(candidate, plan(mods, vanilla)); Map<String, Object> result = nativeApi.preflight(game, candidate);
+            if (!vanilla && ("missing".equals(result.get("safety")) || "stale".equals(result.get("safety")))) { nativeApi.prepare(game, cancel, progress); cancel.check(); result = nativeApi.preflight(game, candidate); }
+            return result;
+        } finally { Files.deleteIfExists(candidate.toPath()); }
+    }
+    String publish(boolean vanilla, ModFiles.Cancel cancel, ModFiles.Progress progress) throws IOException {
+        if (!vanilla) recover(); List<Mod> mods = vanilla ? Collections.emptyList() : load(); String text = plan(mods, vanilla);
+        Map<String, Object> result = preflight(mods, vanilla, cancel, progress);
+        if (!Boolean.TRUE.equals(result.get("ok"))) throw new ModFiles.Invalid("preflight", ModFiles.json(result));
+        cancel.check(); ModFiles.atomic(new File(root, "active.txt"), text); return text.split("\n", 2)[0].substring(text.split("\n", 2)[0].lastIndexOf('\t') + 1);
+    }
+    boolean legacy() { return new File(root, "manifest.tsv").exists() || new File(root, "romfs").exists() || new File(root, "exefs").exists(); }
+    private File migrationJournal() { return new File(game, "mods/.migration.json"); }
+    void migrate(ModFiles.Cancel cancel, ModFiles.Progress progress) throws IOException {
+        if (!legacy()) return;
+        List<String> managed = new ArrayList<>(); for (Mod mod : load()) if (new File(root, mod.id + "/mod.json").isFile()) managed.add(mod.id);
+        String token = ModFiles.newId(); File backup = new File(root.getParentFile(), "v143.migrating-" + token);
+        ModFiles.atomic(migrationJournal(), ModFiles.json(ModFiles.map("backup", backup.getName(), "committed", false, "managed", managed)));
+        ModFiles.move(root, backup);
+        ModFiles.mkdir(root); for (String id : managed) ModFiles.move(new File(backup, id), new File(root, id));
+        try (ModImport.Session session = new ModImport.Session(root, "Existing manually installed mods", cancel, progress)) {
+            boolean flat = new File(backup, "manifest.tsv").exists();
+            if (flat) {
+                try (BufferedReader in = new BufferedReader(new FileReader(new File(backup, "manifest.tsv"), StandardCharsets.UTF_8))) {
+                    for (String line; (line = ModPackage.line(in)) != null;) { if (line.isEmpty() || line.startsWith("#")) continue; String[] fields = line.split("\t", -1); if (fields.length != 4 || fields[0].startsWith("exefs/")) throw new IOException("Invalid legacy manifest path"); session.addLegacy("romfs/" + fields[0], ModFiles.child(backup, fields[0])); }
+                }
+                try (InputStream in = new FileInputStream(new File(backup, "manifest.tsv"))) { session.add("romfs/manifest.tsv", in); }
+                File exefs = new File(backup, "exefs"); if (exefs.exists()) addLegacyExefs(session, exefs);
+            } else ModImport.addTree(session, backup, false, true);
+            ModPackage discovery = ModPackage.discover(session, this); discovery.install(cancel, progress, false);
+        } catch (IOException | RuntimeException failed) { recoverMigration(); throw failed; }
+        ModFiles.atomic(migrationJournal(), ModFiles.json(ModFiles.map("backup", backup.getName(), "committed", true, "managed", managed))); recoverMigration();
+    }
+    private static void addLegacyExefs(ModImport.Session session, File exefs) throws IOException {
+        File[] files = exefs.listFiles(); if (files == null) throw new IOException("Cannot list legacy ExeFS");
+        for (File file : files) session.addLegacy("exefs/" + file.getName(), file);
+    }
+    private void recoverMigration() throws IOException {
+        File file = migrationJournal(); if (!file.exists()) return; Map<String, Object> j = ModFiles.read(file); String name = ModFiles.string(j, "backup");
+        if (!name.matches("v143\\.migrating-[a-z0-9-]{36}")) throw new IOException("Invalid migration journal"); File backup = new File(root.getParentFile(), name);
+        if (Boolean.TRUE.equals(j.get("committed"))) {
+            // Retain unrelated legacy attachments for export/removal, outside the active version directory.
+            File attachments = new File(root.getParentFile(), "legacy-attachments-" + name.substring(15)); if (backup.exists()) ModFiles.move(backup, attachments);
+        } else if (backup.exists()) {
+            for (Object value : ModFiles.list(j.get("managed"))) { String id = (String) value; ModFiles.id(id); File dir = new File(root, id); if (dir.exists() && !new File(backup, id).exists()) ModFiles.move(dir, new File(backup, id)); }
+            ModFiles.delete(root); ModFiles.move(backup, root);
+        }
+        Files.delete(file.toPath()); ModFiles.syncDir(file.getParentFile());
+    }
+}
