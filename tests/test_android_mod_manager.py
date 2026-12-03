@@ -18,8 +18,8 @@ class StorageLocation { static File gameDir(Context c){return c.game;} }
 class InstallState { static boolean allowed=true; static GameLock.Result gameState(Context c){return allowed?GameLock.check(c.files,false):new GameLock.Result(GameLock.State.GAME,"game owns slot");} }
 class SetupService { static class Status {boolean running;} static final Status status=new Status(); static int started,stopped; static void startModWork(Context c,Uri u){started++;} static void stopModWork(){stopped++;} }
 class Inputs { static class Item {String name; Item(String n){name=n;}} static Item describe(Object r,Uri u){return new Item(u.name);} }
-class Strings { static final String MODS_NEXT="Next start",MODS_CANCELLED="Cancelled"; }
-class ModNative extends ModStoreProbe.Api {}
+class Strings { static final String MODS_NEXT="Next start",MODS_CANCELLED="Cancelled",MODS_SAFETY_PREPARING="Preparing safety"; }
+class ModNative extends ModStoreProbe.Api { ModNative(Object... context) {} }
 class ModDocuments {
  static boolean fail,block; static CountDownLatch entered=new CountDownLatch(1),release=new CountDownLatch(1);
  static String[][] entries={{"romfs/new","new"}};

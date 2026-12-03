@@ -72,6 +72,9 @@ final class Strings {
     static final String MODS_CHANGING = "Changing mods";
     static final String MODS_CANCELLED = "Cancelled";
     static final String MODS_CLOSE_FIRST = "Close the game before changing mods";
+    static final String MODS_SAFETY_INPUTS = "Original setup files for code-patch safety";
+    static final String MODS_SAFETY_INPUTS_HINT = "Existing installs may need their original Base, Update and Keys picks (or decrypted ExeFS folder) again. Only verified main metadata is prepared; game images, rewrite tables and other setup stages are not replaced.";
+    static final String MODS_SAFETY_PREPARE = "Prepare code-patch safety", MODS_SAFETY_PREPARING = "Preparing code-patch safety";
     private Strings() { }
 
     static final String APP = "TotK Native";

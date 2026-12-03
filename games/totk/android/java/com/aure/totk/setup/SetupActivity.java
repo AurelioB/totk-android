@@ -111,6 +111,7 @@ public final class SetupActivity extends Activity implements SetupService.Listen
     private String gameError;
     private boolean launchingMods, vanillaModsOnce;
     private ModScreens modScreens;
+    private boolean safetyPicks;
     /** D-pad focus to restore when navigating back to a screen (by view tag). */
     private final Map<Screen, Object> focusMemory = new HashMap<>();
     private Object restoreFocus;
@@ -892,7 +893,7 @@ public final class SetupActivity extends Activity implements SetupService.Listen
             String error = null;
             try {
                 ModLaunch.Storage storage = new ModLaunch.Storage(StorageLocation.gameDir(this));
-                ModStore store = new ModStore(storage.path, new ModNative());
+                ModStore store = new ModStore(storage.path, new ModNative(getApplicationContext()));
                 ModLaunch.Gate gate = () -> {
                     storage.check(StorageLocation.gameDir(this));
                     if (SetupService.status.running) throw new IOException("Game preparation or moving is in progress");
@@ -915,6 +916,7 @@ public final class SetupActivity extends Activity implements SetupService.Listen
                     if (!ui) showUi();
                     openChoice("data", Strings.MODS, Strings.MODS_BLOCKED, failedMods,
                             new Object[]{"mods:retry", "Retry", "Check the selected mod plan again", false, (Runnable) () -> launchGame(anyway)},
+                            new Object[]{"mods:inputs", Strings.MODS_SAFETY_INPUTS, Strings.MODS_SAFETY_INPUTS_HINT, false, (Runnable) this::chooseSafetyInputs},
                             new Object[]{"mods:vanilla", Strings.MODS_VANILLA, Strings.MODS_VANILLA_HINT, false, (Runnable) this::startWithoutMods});
                     return;
                 }
@@ -984,6 +986,7 @@ public final class SetupActivity extends Activity implements SetupService.Listen
     }
     private void replace(Screen next) { history.clear(); if (next != Screen.GRAPHICS) setupFinished = false; screen = next; note = ""; noteOk = false; restoreFocus = PRIMARY; render(); }
     private void back() {
+        if (screen == Screen.CHOICE) safetyPicks = false;
         if (modScreen() && mods().back()) return;
         if (!closingGame) blockedAction = null;
         if (updater != null && (screen == Screen.UPDATE_DOWNLOAD || screen == Screen.CHOICE)) { updater.cancel(); return; }
@@ -1670,6 +1673,7 @@ public final class SetupActivity extends Activity implements SetupService.Listen
             @Override public void gate(View view, Runnable retry) { gameControl(view, Strings.MODS_CHANGING, retry); }
             @Override public boolean editable() { return gameState.free() && !ModManager.busy; }
             @Override public void pick(boolean tree) { pickMod(tree); }
+            @Override public void safetyInputs() { chooseSafetyInputs(); }
             @Override public void play(boolean vanilla) { if (vanilla) startWithoutMods(); else startGame(); }
             @Override public void saves() { go(Screen.SAVES); }
         });
@@ -1682,6 +1686,27 @@ public final class SetupActivity extends Activity implements SetupService.Listen
                 screen == Screen.MODS ? prompt("X", Strings.MODS_ADD, v -> mods().add()) : null,
                 prompt("+", Strings.P_START, v -> mods().plus()));
     }
+    private void chooseSafetyInputs() {
+        safetyPicks = true;
+        List<Object[]> choices = new ArrayList<>();
+        for (String role : inputs.roles()) if (!role.equals("romfs"))
+            choices.add(new Object[]{"mods:safety:" + role, roleName(role), summary(role), false, (Runnable) () -> pick(role, role.equals("exefs"))});
+        choices.add(new Object[]{"mods:safety:containers", Strings.ROUTE_CONTAINERS, Strings.ROUTE_CONTAINERS_BODY, false, (Runnable) () -> safetyRoute(Inputs.CONTAINERS)});
+        choices.add(new Object[]{"mods:safety:decrypted", Strings.ROUTE_DECRYPTED, Strings.ROUTE_DECRYPTED_BODY, false, (Runnable) () -> safetyRoute(Inputs.DECRYPTED)});
+        choices.add(new Object[]{"mods:safety:prepare", Strings.MODS_SAFETY_PREPARE, Strings.MODS_SAFETY_INPUTS_HINT, false, (Runnable) () -> {
+            if (!needGameClosed(Strings.MODS_CHANGING, this::prepareSafety)) return;
+            prepareSafety();
+        }});
+        openChoice("data", Strings.MODS, Strings.MODS_SAFETY_INPUTS, Strings.MODS_SAFETY_INPUTS_HINT, choices.toArray(new Object[0][]));
+    }
+    private void safetyRoute(String route) {
+        if (!route.equals(inputs.route)) { inputs.clear(getContentResolver()); inputs.route = route; inputs.save(); inspection = null; }
+        chooseSafetyInputs();
+    }
+    private void prepareSafety() {
+        safetyPicks = false; ModManager.prepareSafety(this); go(Screen.MOD_IMPORT_PROGRESS);
+    }
+
     private void pickMod(boolean tree) {
         if (!needGameClosed(Strings.MODS_CHANGING, () -> pickMod(tree))) return;
         if (ModManager.pending()) { go(ModManager.busy ? Screen.MOD_IMPORT_PROGRESS : Screen.MOD_IMPORT_PREVIEW); return; }
@@ -2963,6 +2988,7 @@ public final class SetupActivity extends Activity implements SetupService.Listen
             main.post(() -> {
                 inputs.set(resolver, role, items, uris);
                 inspection = null; inspecting = false; note = "";  // a fresh pick supersedes any "access lost" message
+                if (safetyPicks) { chooseSafetyInputs(); return; }
                 if (screen == Screen.FILES) render();
             });
         });

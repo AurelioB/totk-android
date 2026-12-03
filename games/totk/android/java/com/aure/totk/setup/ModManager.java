@@ -17,7 +17,7 @@ final class ModManager {
     private static String completion = "";
     static volatile ModPackage preview;
     static volatile List<ModStore.Mod> catalog = Collections.emptyList();
-    static ModStore.Native nativeApi = new ModNative();
+    static ModStore.Native nativeApi;
     static volatile Map<String, Object> diagnostics = Collections.emptyMap();
     private static ModFiles.Cancel cancel;
     private static File selected;
@@ -50,7 +50,7 @@ final class ModManager {
             String failed = null;
             try {
                 ModLaunch.Storage identity = new ModLaunch.Storage(game);
-                ModStore store = new ModStore(game, nativeApi);
+                ModStore store = new ModStore(game, nativeApi == null ? new ModNative(context) : nativeApi);
                 ModLaunch.Gate gate = () -> {
                     identity.check(StorageLocation.gameDir(context));
                     if (SetupService.status.running) throw new IOException("Finish preparing or moving the game first");
@@ -109,6 +109,9 @@ final class ModManager {
             }); focusedId = pack.candidates.get(0).mod.id;
             pack.close(); preview = null; catalog = store.load();
         });
+    }
+    static void prepareSafety(Context context) {
+        run(context, Strings.MODS_SAFETY_PREPARING, true, null, (store, token, progress) -> store.nativeApi.prepare(store.game, token, progress));
     }
     static void save(Context context, ModStore.Mod changed) {
         run(context, "Saving mod options", true, null, (store, token, progress) -> {

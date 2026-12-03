@@ -21,6 +21,7 @@ final class ModScreens {
         boolean mutate(Runnable retry); void gate(View view, Runnable retry);
         boolean editable();
         void pick(boolean tree); void play(boolean vanilla); void saves();
+        void safetyInputs();
     }
     final Host host;
     private final Activity activity;
@@ -108,7 +109,7 @@ final class ModScreens {
         if (!ModManager.message.isEmpty()) text(body, ModManager.message, ModManager.ok ? Theme.ZONAI : Theme.WARN);
         row(body, "mods:add", Strings.MODS_ADD, Strings.MODS_ADD_HINT, this::add);
         row(body, "mods:order", Strings.MODS_ORDER, Strings.MODS_ORDER_HINT, this::editOrder);
-        ModStore store = new ModStore(StorageLocation.gameDir(activity), new ModNative());
+        ModStore store = new ModStore(StorageLocation.gameDir(activity), new ModNative(activity));
         if (store.legacy()) {
             Runnable confirm = () -> host.choice(Strings.MODS_LEGACY, Strings.MODS_LEGACY_BODY,
                     new Object[]{"mods:migrate", Strings.MODS_MIGRATE, Strings.MODS_NEXT, false, (Runnable) () -> work(() -> ModManager.migrate(activity))});
@@ -226,6 +227,7 @@ final class ModScreens {
             if (!reviewedWarnings || !pack.unsupported.isEmpty() && !filesOnly) { host.message(Strings.MODS_REVIEW_REQUIRED); return; }
             work(() -> ModManager.install(activity, filesOnly));
         });
+        row(body, "mods:safety-inputs", Strings.MODS_SAFETY_INPUTS, Strings.MODS_SAFETY_INPUTS_HINT, host::safetyInputs);
         row(body, "mods:discard", Strings.CANCEL, Strings.MODS_CANCEL_HINT, () -> work(() -> ModManager.discard(activity)));
     }
     private void name(LinearLayout body, ModStore.Mod mod) {
@@ -306,7 +308,7 @@ final class ModScreens {
     }
     private void saveOrder(boolean play) { if (order == null || !host.mutate(() -> saveOrder(play))) return; List<String> changed = order; order = null; playAfterWork = play; ModManager.order(activity, changed); host.page(Page.PROGRESS); }
     private ModStore.Mod find(String id) { for (ModStore.Mod m : ModManager.catalog) if (m.id.equals(id)) return m; return null; }
-    private void patches(LinearLayout body) throws IOException { ModStore.Mod mod = selected(); if (mod != null) { patchControls(body, mod, false); row(body, "mods:patch-options", Strings.MODS_OPTIONS, Strings.MODS_PATCHES_HINT, () -> editOptions(mod)); } }
+    private void patches(LinearLayout body) throws IOException { ModStore.Mod mod = selected(); if (mod != null) { patchControls(body, mod, false); row(body, "mods:patch-options", Strings.MODS_OPTIONS, Strings.MODS_PATCHES_HINT, () -> editOptions(mod)); row(body, "mods:safety-inputs", Strings.MODS_SAFETY_INPUTS, Strings.MODS_SAFETY_INPUTS_HINT, host::safetyInputs); } }
     private void patchControls(LinearLayout body, ModStore.Mod mod, boolean editable) throws IOException {
         List<Object> chosen = ModFiles.list(mod.data.get("chosenPatches"));
         for (Object p : mod.patches()) {

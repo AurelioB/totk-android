@@ -44,7 +44,7 @@ class Widgets {
  static class Toggle extends View {Toggle(Activity a){}void set(boolean b){}}
 }
 class StorageLocation {static File game;static File gameDir(Activity a){return game;}}
-class ModNative extends ModStoreProbe.Api {}
+class ModNative extends ModStoreProbe.Api { ModNative(Object... context) {} }
 class ModManager {
  static boolean busy,ok=true;static long generation,bytes;static int files,deletes,cancels;static String phase="",detail="",message="",focusedId="";static ModPackage preview;
  static List<ModStore.Mod> catalog=new ArrayList<>();static Map<String,Object> diagnostics=new HashMap<>();static ModStore.Mod saved;static List<String> ordered;
@@ -62,7 +62,7 @@ public class ModScreensProbe {
  static class Host implements ModScreens.Host {
   final Activity activity=new Activity();ModScreens.Page page=ModScreens.Page.LIST;Object[][] choices;String message="";boolean allowed=true;Runnable retry;int plays,picks;boolean vanilla;
   public Activity activity(){return activity;}public void page(ModScreens.Page p){page=p;}public void refresh(){}public void message(String s){message=s;}public void choice(String t,String b,Object[]... rows){choices=rows;}
-  public boolean mutate(Runnable r){if(!allowed)retry=r;return allowed;}public void gate(View v,Runnable r){}public boolean editable(){return allowed;}public void pick(boolean t){picks++;}public void play(boolean v){plays++;vanilla=v;}public void saves(){}
+  public boolean mutate(Runnable r){if(!allowed)retry=r;return allowed;}public void gate(View v,Runnable r){}public boolean editable(){return allowed;}public void pick(boolean t){picks++;}public void play(boolean v){plays++;vanilla=v;}public void saves(){}public void safetyInputs(){}
   void choose(String tag){for(Object[] c:choices)if(c[0].equals(tag)){((Runnable)c[4]).run();return;}throw new AssertionError("missing choice "+tag);}
  }
  static Widgets.Board draw(ModScreens s,Host h){Widgets.Board b=new Widgets.Board(h.activity);s.draw(b,h.page);return b;}
