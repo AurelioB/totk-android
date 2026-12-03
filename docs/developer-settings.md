@@ -113,6 +113,7 @@ Everything not in the menu is a developer switch. A selection:
 | `TOTK_INPUT_LOG=1` | Logs each **−** / **R** overlay-chord decision as `[chord] …`. |
 | `TOTK_VK_SHOT=300` | Saves every 300th frame as a screenshot. |
 | `TOTK_VK_XLATE_STATS=1` | Shader-translation statistics in `totk.log` ([translation-research.md](translation-research.md)). |
+| `TOTK_PRESENT_SLACK_STATS=1` | Startup-only, default-off ordinary-AHB diagnostics using display0 API timelines: logs deadline-slack histograms every 300 applies, unknown-deadline reasons and beyond-horizon distances, plus adjacent-ID fence-refresh counts. Does not change pacing, targets or transaction tagging. Measured within noise on the Duo; about 0.007 ms over the Thor cost gate, accepted for test ride-along only. For diagnosis only; leave off for normal play or performance acceptance unless identical in both arms. See [APP.md](../games/totk/android/APP.md#experimental-api-timeline-and-timestamp-corrections-default-off). |
 | `TOTK_FRAMEGEN=locked` / `hybrid` / `adaptive` / `interp` | Frame-generation modes; *locked* is the menu's *Interpolation*. The others are opt-in qualification modes with their own required timing settings ([frame-interpolation.md](frame-interpolation.md), APP.md *Device profiles*). |
 | `TOTK_FRAMEGEN_ENGINE=lsfg` (+ `TOTK_LSFG_PERF`, `TOTK_LSFG_FLOW`) | Experimental LSFG frame generation with your own, privately owned DLL; only with the locked timing block. |
 | `TOTK_PSO_PREWARM=0` | Turns off the startup pipeline prewarm from the packaged key list. |
