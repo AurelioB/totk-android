@@ -326,6 +326,7 @@ public final class SetupActivity extends Activity implements SetupService.Listen
     }
     private boolean needGameClosed(String need, Runnable retry) {
         if (!Strings.MODS_CHANGING.equals(need) && ModManager.pending()) { showNote(Strings.MODS_FINISH_IMPORT); return false; }
+        if (Strings.MODS_CHANGING.equals(need) && ModManager.busy) { showNote(Strings.MODS_WORK); return false; }
         gameState = InstallState.gameState(this);
         if (gameState.free()) return true;
         blockedNeed = need; blockedAction = retry;
@@ -1656,8 +1657,10 @@ public final class SetupActivity extends Activity implements SetupService.Listen
                     case PATCHES: next = Screen.MOD_PATCHES; break;
                     default: next = Screen.MOD_CONFLICTS; break;
                 }
+                if (screen == Screen.CHOICE && next == Screen.MOD_DETAIL) while (!history.isEmpty() && history.peek() == Screen.MOD_OPTIONS) history.pop();
+                if (screen == Screen.CHOICE && next == Screen.MODS) while (!history.isEmpty() && (history.peek() == Screen.MOD_OPTIONS || history.peek() == Screen.MOD_ORDER)) history.pop();
+                if (screen != Screen.MOD_IMPORT_PROGRESS && screen != Screen.MOD_IMPORT_PREVIEW && !history.isEmpty() && history.peek() == next) { back(); return; }
                 if (next == Screen.MODS) while (!history.isEmpty() && (history.peek() == Screen.MODS || history.peek().name().startsWith("MOD_"))) history.pop();
-                if (screen == Screen.CHOICE && !history.isEmpty() && history.peek() == next) history.pop();
                 go(next);
             }
             @Override public void refresh() { if (!isDestroyed() && ui) render(); }
@@ -1665,6 +1668,7 @@ public final class SetupActivity extends Activity implements SetupService.Listen
             @Override public void choice(String title, String body, Object[]... choices) { openChoice("data", Strings.MODS, title, body, choices); }
             @Override public boolean mutate(Runnable retry) { return needGameClosed(Strings.MODS_CHANGING, retry); }
             @Override public void gate(View view, Runnable retry) { gameControl(view, Strings.MODS_CHANGING, retry); }
+            @Override public boolean editable() { return gameState.free() && !ModManager.busy; }
             @Override public void pick(boolean tree) { pickMod(tree); }
             @Override public void play(boolean vanilla) { if (vanilla) startWithoutMods(); else startGame(); }
             @Override public void saves() { go(Screen.SAVES); }

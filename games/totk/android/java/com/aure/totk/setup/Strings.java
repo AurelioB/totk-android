@@ -71,6 +71,7 @@ final class Strings {
     static final String MODS_CLEANUP = "Removing legacy attachments";
     static final String MODS_CHANGING = "Changing mods";
     static final String MODS_CANCELLED = "Cancelled";
+    static final String MODS_CLOSE_FIRST = "Close the game before changing mods";
     private Strings() { }
 
     static final String APP = "TotK Native";

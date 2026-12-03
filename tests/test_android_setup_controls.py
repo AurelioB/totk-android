@@ -86,11 +86,11 @@ class SetupService {
     static void listen(SetupActivity activity) { listens++; }
     static void unlisten(SetupActivity activity) { unlistens++; }
 }
-class ModManager { static boolean pending() { return false; } }
+class ModManager { static boolean busy; static boolean pending() { return false; } }
 class ModScreens { void poll() {} }
 class Strings {
     static final String SAVE_WAIT_TIMEOUT = "save timeout", CLOSE_GAME_TIMEOUT = "close timeout";
-    static final String MODS_CHANGING = "Changing mods", MODS_FINISH_IMPORT = "Finish import";
+    static final String MODS_CHANGING = "Changing mods", MODS_FINISH_IMPORT = "Finish import", MODS_WORK = "Mod operation";
     static String gameLockError(String reason) { return reason; }
 }
 class BaseActivity {

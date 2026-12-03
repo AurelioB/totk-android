@@ -19,11 +19,16 @@ final class ModScreens {
         Activity activity(); void page(Page page); void refresh(); void message(String message);
         void choice(String title, String body, Object[]... actions);
         boolean mutate(Runnable retry); void gate(View view, Runnable retry);
+        boolean editable();
         void pick(boolean tree); void play(boolean vanilla); void saves();
     }
     final Host host;
     private final Activity activity;
     private Page page = Page.LIST;
+    private ScrollView lastScroll;
+    private final Map<Page, Integer> scrollPositions = new EnumMap<>(Page.class);
+    private long pendingGeneration = -1;
+    private boolean pendingRevision = true;
     private String selected = "", filter = "";
     private int fileOffset;
     private List<String> fileRows = Collections.emptyList();
@@ -51,13 +56,16 @@ final class ModScreens {
         if (p == Page.PREVIEW) return Strings.MODS_PREVIEW;
         if (p == Page.PROGRESS) return Strings.MODS_WORK;
         if (p == Page.ORDER) return Strings.MODS_ORDER;
-        ModStore.Mod mod = selected(); return (p == Page.DETAIL ? "" : p.name().substring(0, 1) + p.name().substring(1).toLowerCase(Locale.ROOT) + " — ") + (mod == null ? Strings.MODS : mod.name());
+        String section = p == Page.OPTIONS ? Strings.MODS_OPTIONS : p == Page.FILES ? Strings.MODS_FILES : p == Page.PATCHES ? Strings.MODS_PATCHES : Strings.MODS_CONFLICTS;
+        ModStore.Mod mod = selected(); return (p == Page.DETAIL ? "" : section + " — ") + (mod == null ? Strings.MODS : mod.name());
     }
     View draw(Widgets.Board board, Page page) {
+        if (lastScroll != null) scrollPositions.put(this.page, lastScroll.getScrollY());
         this.page = page; progressText = null;
         Widgets.Panel panel = new Widgets.Panel(activity, false, 36, 28); board.put(panel, 80, 186, 1760, 720);
         ScrollView scroll = new ScrollView(activity); scroll.setFillViewport(false); scroll.setVerticalScrollBarEnabled(true);
         LinearLayout body = Widgets.column(activity); scroll.addView(body); panel.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        lastScroll = scroll; int scrollY = scrollPositions.getOrDefault(page, 0); scroll.post(() -> scroll.scrollTo(0, scrollY));
         try {
             switch (page) {
                 case LIST: list(body); break;
@@ -76,9 +84,22 @@ final class ModScreens {
     }
     private TextView text(LinearLayout body, String text, int color) { TextView view = Theme.paragraph(activity, text, 21, color); body.addView(view, Widgets.margins(Widgets.size(-1, -2), 0, 8, 0, 12)); return view; }
     private Widgets.Row row(LinearLayout body, String tag, String label, String hint, Runnable action) {
-        Widgets.Row row = new Widgets.Row(activity, label, hint, 26, 18); row.setTag(tag); row.setOnClickListener(v -> action.run()); body.addView(row, Widgets.rowParams(104, 10)); return row;
+        Widgets.Row row = new Widgets.Row(activity, label, hint, 26, 18); row.setTag(tag); row.setOnClickListener(v -> action.run());
+        row.label.setSingleLine(false); row.label.setEllipsize(null); row.hint.setSingleLine(false); row.hint.setEllipsize(null);
+        row.setPadding(row.getPaddingLeft(), Theme.u(12), row.getPaddingRight(), Theme.u(12));
+        row.setMinimumHeight(Math.max(Theme.u(104), (int) Math.ceil(48 * activity.getResources().getDisplayMetrics().density)));
+        row.setContentDescription(label + ". " + hint);
+        body.addView(row, Widgets.margins(Widgets.size(-1, -2), 0, 0, 0, 10)); return row;
     }
     private void guarded(Widgets.Row row, Runnable action) { host.gate(row, action); }
+    private void checkable(View view, boolean checked, String role) {
+        view.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override public void onInitializeAccessibilityNodeInfo(View hostView, android.view.accessibility.AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(hostView, info); info.setClassName(role); info.setCheckable(true); info.setChecked(checked);
+            }
+        });
+        view.setStateDescription((checked ? Strings.MODS_SELECTED_STATE : Strings.MODS_NOT_SELECTED) + (host.editable() ? "" : " · " + Strings.MODS_CLOSE_FIRST));
+    }
     private void work(Runnable action) { if (!host.mutate(action)) return; action.run(); host.page(Page.PROGRESS); }
     private void message() { if (!ModManager.message.isEmpty()) host.message(ModManager.message); }
     private void list(LinearLayout body) throws IOException {
@@ -94,7 +115,11 @@ final class ModScreens {
             Widgets.Row legacy = row(body, "mods:legacy", Strings.MODS_LEGACY, Strings.MODS_LEGACY_HINT, confirm);
             guarded(legacy, confirm);
         }
-        boolean pending = true; try { pending = ModLaunch.pending(activity.getFilesDir(), store, ModManager.catalog); } catch (IOException malformed) { /* The row explains quarantined or unresolved desired state. */ }
+        if (pendingGeneration != ModManager.generation) {
+            pendingGeneration = ModManager.generation; pendingRevision = true;
+            try { pendingRevision = ModLaunch.pending(activity.getFilesDir(), store, ModManager.catalog); } catch (IOException unresolved) { /* Unresolved desired state is never described as already running. */ }
+        }
+        boolean pending = pendingRevision;
         if (ModManager.catalog.isEmpty()) text(body, ModManager.busy ? Strings.CHECKING : Strings.MODS_EMPTY, Theme.TEXT3);
         for (ModStore.Mod mod : ModManager.catalog) {
             row(body, "mod:" + mod.id, mod.name(), summary(mod) + (pending ? " · " + Strings.MODS_NEXT : "") + (mod.error.isEmpty() ? "" : "\n" + mod.error), () -> { selected = mod.id; host.page(Page.DETAIL); });
@@ -120,8 +145,10 @@ final class ModScreens {
     }
     private void master(LinearLayout body, ModStore.Mod mod, Runnable action) {
         Widgets.Row toggleRow = row(body, "mod:enable:" + mod.id, Strings.MODS_ENABLE + mod.name(), mod.enabled() ? Strings.MODS_ON : Strings.MODS_OFF, action);
-        Widgets.Toggle toggle = new Widgets.Toggle(activity); toggle.set(mod.enabled()); toggle.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO); toggleRow.value(toggle);
-        toggleRow.setContentDescription(Strings.MODS_ENABLE + mod.name() + ", " + (mod.enabled() ? Strings.MODS_ON : Strings.MODS_OFF)); guarded(toggleRow, action);
+        Widgets.Toggle toggle = new Widgets.Toggle(activity); toggle.set(mod.enabled()); toggle.setFocusable(false); toggle.setClickable(false);
+        toggle.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO); toggleRow.value(toggle);
+        toggleRow.setContentDescription(Strings.MODS_ENABLE + mod.name() + ", " + (mod.enabled() ? Strings.MODS_ON : Strings.MODS_OFF));
+        checkable(toggleRow, mod.enabled(), "android.widget.Switch"); guarded(toggleRow, action);
     }
     private void toggle(ModStore.Mod mod) {
         if (!host.mutate(() -> toggle(mod))) return;
@@ -218,19 +245,33 @@ final class ModScreens {
         Map<String, Object> selected = ModFiles.object(mod.data.get("chosenOptions"));
         for (Object g : mod.groups()) {
             Map<String, Object> group = ModFiles.object(g); String gid = (String) group.get("id"); List<Object> chosen = ModFiles.list(selected.get(gid)); long min = ModFiles.number(group, "minSelected"), max = ModFiles.number(group, "maxSelected");
-            text(body, group.get("name") + " · " + (max == 1 ? min == 1 ? Strings.MODS_CHOOSE_ONE : Strings.MODS_OPTIONAL : min == 1 ? Strings.MODS_CHOOSE_MULTI : Strings.MODS_OPTIONAL_MULTI) + "\n" + group.get("description"), Theme.TEXT2);
+            String cardinality = max == 1 ? min == 1 ? Strings.MODS_CHOOSE_ONE : Strings.MODS_OPTIONAL : min == 1 ? Strings.MODS_CHOOSE_MULTI : Strings.MODS_OPTIONAL_MULTI;
+            text(body, group.get("name") + " · " + cardinality + "\n" + group.get("description"), Theme.TEXT2);
             for (Object o : ModFiles.list(group.get("options"))) {
                 Map<String, Object> option = ModFiles.object(o); String oid = (String) option.get("id"); boolean on = chosen.contains(oid);
-                Widgets.Row row = row(body, "option:" + mod.id + ":" + gid + ":" + oid, (on ? "● " : "○ ") + option.get("name"), option.get("description") + (Boolean.TRUE.equals(option.get("defaultSelected")) ? " · " + Strings.MODS_DEFAULT : ""), () -> {
-                    if (!host.mutate(() -> host.page(this.page))) return;
-                    if (chosen.contains(oid)) chosen.remove(oid); else { if (max == 1) chosen.clear(); chosen.add(oid); } host.refresh();
-                });
-                row.setContentDescription(group.get("name") + ", " + option.get("name") + ", " + (on ? Strings.MODS_SELECTED_STATE : Strings.MODS_NOT_SELECTED));
+                String mark = max == 1 ? on ? "● " : "○ " : on ? "[x] " : "[ ] ";
+                Widgets.Row row = row(body, "option:" + mod.id + ":" + gid + ":" + oid, mark + option.get("name"), option.get("description") + (Boolean.TRUE.equals(option.get("defaultSelected")) ? " · " + Strings.MODS_DEFAULT : ""),
+                        () -> selectOption(mod, gid, oid, max));
+                row.setContentDescription(group.get("name") + ", " + cardinality + ", " + option.get("name") + ", " + (on ? Strings.MODS_SELECTED_STATE : Strings.MODS_NOT_SELECTED));
+                checkable(row, on, max == 1 ? "android.widget.RadioButton" : "android.widget.CheckBox");
             }
         }
         patchControls(body, mod, true);
         try { long[] effective = effective(mod); text(body, Strings.MODS_EFFECTIVE + Strings.bytes(effective[0]) + " · " + effective[1] + " files", Theme.TEXT2); }
         catch (ModFiles.Invalid invalid) { text(body, invalid.getMessage(), Theme.AMBER); }
+    }
+    private void selectOption(ModStore.Mod mod, String group, String option, long max) {
+        if (!host.mutate(() -> selectOption(mod, group, option, max))) return;
+        try {
+            List<Object> selected = ModFiles.list(ModFiles.object(mod.data.get("chosenOptions")).get(group));
+            if (selected.contains(option)) selected.remove(option); else { if (max == 1) selected.clear(); selected.add(option); }
+            host.refresh();
+        } catch (IOException invalid) { host.message(invalid.getMessage()); }
+    }
+    private void togglePatch(ModStore.Mod mod, String path) {
+        if (!host.mutate(() -> togglePatch(mod, path))) return;
+        try { List<Object> selected = ModFiles.list(mod.data.get("chosenPatches")); if (selected.contains(path)) selected.remove(path); else selected.add(path); host.refresh(); }
+        catch (IOException invalid) { host.message(invalid.getMessage()); }
     }
     private void saveOptions(boolean play) {
         if (draft == null) return;
@@ -238,7 +279,7 @@ final class ModScreens {
         catch (IOException invalid) { host.message(invalid.getMessage()); }
     }
     void defaults() {
-        if (page != Page.OPTIONS || draft == null) return;
+        if (page != Page.OPTIONS || draft == null || !host.mutate(this::defaults)) return;
         try { draft.defaults(); host.refresh(); } catch (IOException invalid) { host.message(invalid.getMessage()); }
     }
     private void editOrder() {
@@ -249,13 +290,19 @@ final class ModScreens {
         for (int i = 0; i < order.size(); i++) { String id = order.get(i); ModStore.Mod mod = find(id); int at = i;
             row(body, "order:" + id, (i + 1) + ". " + (mod == null ? id : mod.name()), Strings.MODS_MOVE_HINT, () -> {
                 List<Object[]> choices = new ArrayList<>();
-                if (at > 0) choices.add(new Object[]{"mods:up:" + id, Strings.MODS_UP, Strings.MODS_ORDER_HINT, false, (Runnable) () -> { Collections.swap(order, at, at - 1); host.page(Page.ORDER); }});
-                if (at + 1 < order.size()) choices.add(new Object[]{"mods:down:" + id, Strings.MODS_DOWN, Strings.MODS_ORDER_HINT, false, (Runnable) () -> { Collections.swap(order, at, at + 1); host.page(Page.ORDER); }});
+                if (at > 0) choices.add(new Object[]{"mods:up:" + id, Strings.MODS_UP, Strings.MODS_ORDER_HINT, false, (Runnable) () -> moveOrder(id, -1)});
+                if (at + 1 < order.size()) choices.add(new Object[]{"mods:down:" + id, Strings.MODS_DOWN, Strings.MODS_ORDER_HINT, false, (Runnable) () -> moveOrder(id, 1)});
                 host.choice(Strings.MODS_ORDER, mod == null ? id : mod.name(), choices.toArray(new Object[0][]));
             });
         }
         row(body, "mods:order:save", Strings.MODS_SAVE, Strings.MODS_NEXT, () -> saveOrder(false));
         row(body, "mods:order:cancel", Strings.CANCEL, Strings.MODS_CANCEL_HINT, () -> { order = null; host.page(Page.LIST); });
+    }
+    private void moveOrder(String id, int direction) {
+        if (!host.mutate(() -> moveOrder(id, direction)) || order == null) return;
+        int at = order.indexOf(id), next = at + direction;
+        if (at >= 0 && next >= 0 && next < order.size()) Collections.swap(order, at, next);
+        host.page(Page.ORDER);
     }
     private void saveOrder(boolean play) { if (order == null || !host.mutate(() -> saveOrder(play))) return; List<String> changed = order; order = null; playAfterWork = play; ModManager.order(activity, changed); host.page(Page.PROGRESS); }
     private ModStore.Mod find(String id) { for (ModStore.Mod m : ModManager.catalog) if (m.id.equals(id)) return m; return null; }
@@ -266,7 +313,10 @@ final class ModScreens {
             Map<String, Object> patch = ModFiles.object(p); String path = (String) patch.get("path"); boolean compatible = Boolean.TRUE.equals(patch.get("matchesGame")) && ModFiles.list(patch.get("errors")).isEmpty();
             String label = path + " · " + (compatible ? chosen.contains(path) ? Strings.MODS_SELECTED_STATE : Strings.MODS_NOT_SELECTED : Strings.MODS_OTHER_BUILD);
             String hint = patch.get("format") + " · main · " + patch.get("buildId") + "\n" + patch.get("records") + " records" + (ModFiles.list(patch.get("errors")).isEmpty() ? "" : "\n" + ModFiles.json(patch.get("errors")));
-            if (editable && compatible) row(body, "patch:" + mod.id + ":" + path, label, hint, () -> { if (!host.mutate(() -> host.page(page))) return; if (chosen.contains(path)) chosen.remove(path); else chosen.add(path); host.refresh(); });
+            if (editable && compatible) {
+                Widgets.Row row = row(body, "patch:" + mod.id + ":" + path, label, hint, () -> togglePatch(mod, path));
+                checkable(row, chosen.contains(path), "android.widget.CheckBox");
+            }
             else text(body, label + "\n" + hint, compatible ? Theme.TEXT2 : Theme.AMBER);
             if (!editable) text(body, "main intervals: " + ModFiles.json(patch.get("intervals")), Theme.TEXT3);
         }
