@@ -72,8 +72,10 @@ final class ModScreens {
         if (lastScroll != null) scrollPositions.put(this.page, lastScroll.getScrollY());
         this.page = page; progressText = null;
         Widgets.Panel panel = new Widgets.Panel(activity, false, 36, 28); board.put(panel, 80, 186, 1760, 720);
-        ScrollView scroll = new ScrollView(activity); scroll.setFillViewport(false); scroll.setVerticalScrollBarEnabled(true);
-        LinearLayout body = Widgets.column(activity); scroll.addView(body); panel.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        panel.setClipChildren(true);   // Like Saves: scrolled rows and focus glow stay inside the panel.
+        ScrollView scroll = new ScrollView(activity); scroll.setFillViewport(false); scroll.setVerticalScrollBarEnabled(true); scroll.setClipToPadding(false);
+        LinearLayout body = Widgets.column(activity); body.setPadding(Theme.u(8), Theme.u(4), Theme.u(8), Theme.u(4));
+        scroll.addView(body); panel.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         lastScroll = scroll; int scrollY = scrollPositions.getOrDefault(page, 0); scroll.post(() -> scroll.scrollTo(0, scrollY));
         try {
             switch (page) {

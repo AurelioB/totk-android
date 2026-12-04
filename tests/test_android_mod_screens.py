@@ -35,15 +35,15 @@ public class View {
 'android/text/TextWatcher.java': '''package android.text; public interface TextWatcher {void beforeTextChanged(CharSequence s,int a,int b,int c);void onTextChanged(CharSequence s,int a,int b,int c);void afterTextChanged(Editable e);}''',
 'android/widget/TextView.java': '''package android.widget; public class TextView extends android.view.View {public CharSequence text="";public boolean singleLine=true;public int color,hintColor,background;public TextView(Object c){}public void setText(CharSequence s){text=s;}public CharSequence getText(){return text;}public void setSingleLine(boolean b){singleLine=b;}public void setEllipsize(Object o){}public void setTextColor(int c){color=c;}public void setTextSize(float n){}public void setTextSize(int unit,float n){}public void setHint(String s){}public void setHintTextColor(int c){hintColor=c;}public void setBackgroundColor(int c){background=c;}public void setTypeface(Object face){}}''',
 'android/widget/EditText.java': '''package android.widget; public class EditText extends TextView {public EditText(Object c){super(c);}public void addTextChangedListener(android.text.TextWatcher w){}}''',
-'android/widget/LinearLayout.java': '''package android.widget; import java.util.*; public class LinearLayout extends android.view.View {public final List<android.view.View> children=new ArrayList<>();public final Map<android.view.View,Object> params=new HashMap<>();public LinearLayout(Object c){}public static class LayoutParams {public int width,height;public LayoutParams(int a,int b){width=a;height=b;}public LayoutParams(int a,int b,int c){this(a,b);}}public void addView(android.view.View v){children.add(v);}public void addView(android.view.View v,Object p){children.add(v);params.put(v,p);}public int getChildCount(){return children.size();}public android.view.View getChildAt(int i){return children.get(i);}}''',
+'android/widget/LinearLayout.java': '''package android.widget; import java.util.*; public class LinearLayout extends android.view.View {public boolean clipChildren=true,clipToPadding=true;public final List<android.view.View> children=new ArrayList<>();public final Map<android.view.View,Object> params=new HashMap<>();public LinearLayout(Object c){}public void setClipChildren(boolean b){clipChildren=b;}public void setClipToPadding(boolean b){clipToPadding=b;}public static class LayoutParams {public int width,height;public LayoutParams(int a,int b){width=a;height=b;}public LayoutParams(int a,int b,int c){this(a,b);}}public void addView(android.view.View v){children.add(v);}public void addView(android.view.View v,Object p){children.add(v);params.put(v,p);}public int getChildCount(){return children.size();}public android.view.View getChildAt(int i){return children.get(i);}}''',
 'android/widget/ScrollView.java': '''package android.widget; public class ScrollView extends LinearLayout {int y;public ScrollView(Object c){super(c);}public void setFillViewport(boolean b){}public void setVerticalScrollBarEnabled(boolean b){}public int getScrollY(){return y;}public void scrollTo(int x,int y){this.y=y;}}''',
 'ViewContracts.java': r'''package com.aure.totk.setup;
 import android.app.Activity;import android.net.Uri;import android.view.View;import android.widget.*;import java.io.*;import java.util.*;
 class Theme {static final int TEXT=0xffece5cf,TEXT2=0xffb3b39f,TEXT3=3,WARN=4,AMBER=5,ZONAI=6,SLATE=0xff17221e;static Object regular;static int u(float n){return (int)n;}static float f(float n){return n;}static TextView paragraph(Activity a,String s,int size,int color){TextView v=new TextView(a);v.setText(s);return v;}}
 class Widgets {
  static LinearLayout column(Activity a){return new LinearLayout(a);}static LinearLayout row(Activity a){return new LinearLayout(a);}static Object margins(Object o,int a,int b,int c,int d){return o;}static Object size(int a,int b){return new LinearLayout.LayoutParams(a,b);}static Object rowParams(int a,int b){return new Object();}
- static class Board extends LinearLayout {Board(Activity a){super(a);} <T extends View>T put(T v,int a,int b,int c,int d){addView(v);return v;}}
- static class Panel extends LinearLayout {Panel(Activity a,boolean b,int x,int y){super(a);}}
+ static class Board extends LinearLayout {Board(Activity a){super(a);} <T extends View>T put(T v,int a,int b,int c,int d){if(v instanceof Panel)((Panel)v).height=d;addView(v);return v;}}
+ static class Panel extends LinearLayout {int height;Panel(Activity a,boolean b,int x,int y){super(a);setClipChildren(false);setClipToPadding(false);}int[] paintedRange(int top,int bottom){return clipChildren?new int[]{Math.max(0,top),Math.min(height,bottom)}:new int[]{top,bottom};}}
  static class Row extends LinearLayout {final TextView label,hint;Row(Activity a,String l,String h,int x,int y){super(a);setFocusable(true);label=new TextView(a);label.setText(l);hint=new TextView(a);hint.setText(h);addView(label);addView(hint);}void value(View v){addView(v);}void labelColor(int c){}}
  static class Toggle extends View {Toggle(Activity a){}void set(boolean b){}}
 }
@@ -178,6 +178,20 @@ public class ModScreensProbe {
     ModManager.diagnostics=ModFiles.map("errors",List.of(),"warnings",List.of(),"romfsWinners",List.of(ModFiles.map("path","shared","winner","missing-owner/base/romfs","shadowed",List.of(sc))));
     h.page=ModScreens.Page.CONFLICTS;visible=String.join("\n",texts(draw(screen,h)));
     require(visible.contains("Unavailable mod")&&!visible.contains("missing-owner"),"removed owner exposed an opaque identifier");
+   }else if(args[0].equals("scroll-clipping")){
+    click(screen,h,"mod:"+mod.id);click(screen,h,"mod:options:"+mod.id);
+    List<ModScreens.Page> pages=List.of(ModScreens.Page.OPTIONS,ModScreens.Page.ORDER,ModScreens.Page.CONFLICTS,ModScreens.Page.PREVIEW);
+    try(ModPackage pack=ModStoreProbe.pack(store,"import",new String[][]{{"romfs/file","x"}})){
+      ModManager.preview=pack;
+      for(ModScreens.Page page:pages){
+        h.page=page;Widgets.Board board=draw(screen,h);Widgets.Panel panel=(Widgets.Panel)board.children.get(0);ScrollView scroll=(ScrollView)panel.children.get(0);
+        scroll.scrollTo(0,900);int[] above=panel.paintedRange(-40,40),below=panel.paintedRange(panel.height-40,panel.height+40);
+        require(above[0]==0&&above[1]==40&&below[0]==panel.height-40&&below[1]==panel.height,"scrolled mod content can paint over header/footer on "+page);
+        require(!scroll.clipToPadding,"scroll end-caps diverged from Saves clipping");
+        draw(screen,h);Widgets.Board restored=draw(screen,h);ScrollView next=(ScrollView)((Widgets.Panel)restored.children.get(0)).children.get(0);
+        require(next.getScrollY()==900,"clipping fix lost page scroll position");
+      }
+    }
    }else if(args[0].equals("list-controls")){
     Widgets.Board board=draw(screen,h);View master=find(board,"mod:enable:"+mod.id),details=find(board,"mod:"+mod.id);require(master!=null&&details!=null&&master!=details,"master and details share activation");
     AccessibilityNodeInfo info=new AccessibilityNodeInfo();master.accessibility.onInitializeAccessibilityNodeInfo(master,info);require(info.checkable&&info.checked&&info.role.equals("android.widget.Switch"),"master state not accessible");
@@ -238,7 +252,7 @@ class ModScreenTests(unittest.TestCase):
                        check=True, text=True, timeout=30)
 
     def test_controller_drafts_actions_and_accessibility(self):
-        for mode in ('order', 'order-cancel', 'order-draft', 'list-controls', 'list-toggles', 'conflicts', 'conflict-owners', 'draft-conflicts', 'files-search', 'files-mod', 'bounded', 'candidate-pages', 'preview-diagnostics', 'detail-toggle', 'cleanup-row', 'required', 'gate', 'cancel', 'defaults', 'back', 'discard-play', 'save-play'):
+        for mode in ('order', 'order-cancel', 'order-draft', 'list-controls', 'list-toggles', 'conflicts', 'conflict-owners', 'scroll-clipping', 'draft-conflicts', 'files-search', 'files-mod', 'bounded', 'candidate-pages', 'preview-diagnostics', 'detail-toggle', 'cleanup-row', 'required', 'gate', 'cancel', 'defaults', 'back', 'discard-play', 'save-play'):
             with self.subTest(mode=mode):
                 p = subprocess.run(['java', *JAVA_FLAGS, '-cp', str(self.classes), 'com.aure.totk.setup.ModScreensProbe', mode,
                                     tempfile.mkdtemp(dir=self.work)], capture_output=True, text=True, timeout=15)
