@@ -105,9 +105,11 @@ content, with higher declared priorities first. Dependency-based options are not
 In **Change order**, the **first mod has highest priority**. Select a mod, use **Move up / Move down**,
 then **Save**. An option of a lower mod never outranks a higher mod.
 
-- **Same game-file path:** the first selected root wins the **entire file**. Conflicts show the winner
-  and shadowed mods. The app does not combine changes inside that asset; a lower mod can lose part
-  of its intended behavior. Use one externally merged full-file export when resource merging is needed.
+- **Same game-file path:** the first selected root wins the **entire file**. Conflicts show each
+  owner's mod name and option/choice (or Common files); select an owner to open its mod's details.
+  Internal IDs remain in **Copy diagnostics**, not the owner labels. The app does not combine
+  changes inside that asset; a lower mod can lose part of its intended behavior. Use one externally
+  merged full-file export when resource merging is needed.
 - **Code writes overlap:** launch is blocked, even for identical bytes or two patches in the same mod.
   Reordering cannot fix this; deselect one conflicting patch/mod.
 - **Active built-in game files or file/directory collisions:** launch is blocked with the path,

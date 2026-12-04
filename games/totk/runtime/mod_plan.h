@@ -12,14 +12,14 @@
 #define MOD_PLAN_FILES 200000u
 typedef void (*ModDigest)(const void *,size_t,char out[65]);
 typedef int (*ModFileDigest)(int,size_t,char out[65]);
-typedef struct {const char *code,*mod_id,*file,*owner,*message;uint64_t offset,length;} ModError;
+typedef struct {const char *code,*mod_id,*file,*owner,*message,*source;uint64_t offset,length;} ModError;
 typedef struct {
     int patch,fd;char *id,*path,*digest,*format,*build;
     uint8_t *bytes;size_t size;
 } ModPlanItem;
 typedef struct {char *text;char revision[65];int managed,vanilla,rootfd;ModPlanItem *items;size_t count,npatch,nroot;} ModPlan;
 static inline const char *mods_error(ModError *e,const char *code,const ModPlanItem *it,const char *message) {
-    *e=(ModError){.code=code,.mod_id=it?it->id:"",.file=it?it->path:"",.owner="",.message=message};return message;
+    *e=(ModError){.code=code,.mod_id=it?it->id:"",.file=it?it->path:"",.owner="",.message=message,.source=it?it->path:""};return message;
 }
 static inline int mods_path_ok(const char *s) {
     if(!s||!*s||*s=='/'||strlen(s)>4095)return 0;
@@ -146,7 +146,7 @@ static inline const char *mods_patch_set(ModPlan *p,ModDigest hash,const ModSafe
         for(unsigned j=0;j<n;j++){r[*count+j].mod_id=it->id;r[*count+j].file=it->path;}*count+=n;
     }
     unsigned bad=0,other=0;const char *why=mod_patch_check(s,r,*count,reserved,file_size,&bad,&other);
-    if(why){*e=(ModError){.code=bad!=other?"patch_overlap":"patch_safety",.mod_id=r[bad].mod_id,.file=r[bad].file,.offset=r[bad].addr,.length=r[bad].len,.owner=bad!=other?r[other].file:why,.message=why};return why;}
+    if(why){*e=(ModError){.code=bad!=other?"patch_overlap":"patch_safety",.mod_id=r[bad].mod_id,.file=r[bad].file,.offset=r[bad].addr,.length=r[bad].len,.owner=bad!=other?r[other].file:why,.message=why,.source=r[bad].file};return why;}
     return NULL;
 }
 

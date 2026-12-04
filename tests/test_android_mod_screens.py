@@ -22,11 +22,11 @@ public class View {
  public boolean post(Runnable r){r.run();return true;}
 }''',
 'android/view/accessibility/AccessibilityNodeInfo.java': '''package android.view.accessibility; public class AccessibilityNodeInfo {public boolean checkable,checked;public String role;public void setClassName(CharSequence s){role=s.toString();}public void setCheckable(boolean b){checkable=b;}public void setChecked(boolean b){checked=b;}}''',
-'android/app/Activity.java': '''package android.app; import java.io.File; public class Activity {public File files;public boolean defer;public final java.util.concurrent.BlockingQueue<Runnable> callbacks=new java.util.concurrent.LinkedBlockingQueue<>();public File getFilesDir(){return files;}public void runOnUiThread(Runnable r){if(defer)callbacks.add(r);else r.run();}public <T>T getSystemService(Class<T> c){return null;}public android.content.res.Resources getResources(){return new android.content.res.Resources();}}''',
+'android/app/Activity.java': '''package android.app; import java.io.File; public class Activity {public File files;public boolean defer;public final android.content.ClipboardManager clipboard=new android.content.ClipboardManager();public final java.util.concurrent.BlockingQueue<Runnable> callbacks=new java.util.concurrent.LinkedBlockingQueue<>();public File getFilesDir(){return files;}public void runOnUiThread(Runnable r){if(defer)callbacks.add(r);else r.run();}public <T>T getSystemService(Class<T> c){return c==android.content.ClipboardManager.class?c.cast(clipboard):null;}public android.content.res.Resources getResources(){return new android.content.res.Resources();}}''',
 'android/content/res/Resources.java': '''package android.content.res; public class Resources {public android.util.DisplayMetrics getDisplayMetrics(){return new android.util.DisplayMetrics();}}''',
 'android/util/DisplayMetrics.java': '''package android.util; public class DisplayMetrics {public float density=3;}''',
-'android/content/ClipData.java': '''package android.content; public class ClipData {public static ClipData newPlainText(String a,String b){return new ClipData();}}''',
-'android/content/ClipboardManager.java': '''package android.content; public class ClipboardManager {public void setPrimaryClip(ClipData d){}}''',
+'android/content/ClipData.java': '''package android.content; public class ClipData {public String text;public static ClipData newPlainText(String a,String b){ClipData value=new ClipData();value.text=b;return value;}}''',
+'android/content/ClipboardManager.java': '''package android.content; public class ClipboardManager {public ClipData primary;public void setPrimaryClip(ClipData d){primary=d;}}''',
 'android/net/Uri.java': '''package android.net; public class Uri {}''',
 'android/util/TypedValue.java': '''package android.util; public class TypedValue {public static final int COMPLEX_UNIT_PX=0;}''',
 'android/os/Looper.java': '''package android.os;public class Looper {public static Looper getMainLooper(){return new Looper();}}''',
@@ -74,6 +74,14 @@ public class ModScreensProbe {
  }
  static Widgets.Board draw(ModScreens s,Host h){Widgets.Board b=new Widgets.Board(h.activity);s.draw(b,h.page);return b;}
  static View find(View v,String tag){if(tag.equals(v.getTag()))return v;if(v instanceof LinearLayout)for(View c:((LinearLayout)v).children){View f=find(c,tag);if(f!=null)return f;}return null;}
+ static LinearLayout parent(View root,View target){if(root instanceof LinearLayout){LinearLayout group=(LinearLayout)root;if(group.children.contains(target))return group;for(View child:group.children){LinearLayout found=parent(child,target);if(found!=null)return found;}}return null;}
+ static void boundedMaster(Widgets.Board board,ModStore.Mod mod){
+  Widgets.Row master=(Widgets.Row)find(board,"mod:enable:"+mod.id),details=(Widgets.Row)find(board,"mod:"+mod.id);
+  require(master!=null&&master.label.getText().toString().contains(mod.name())&&master.hint.getText().toString().equals(mod.enabled()?Strings.MODS_ON:Strings.MODS_OFF),"list toggle lost its visible label/state");
+  LinearLayout value=(LinearLayout)master.children.get(master.children.size()-1);View toggle=value.children.get(0);LinearLayout.LayoutParams size=(LinearLayout.LayoutParams)value.params.get(toggle);
+  require(toggle instanceof Widgets.Toggle&&size.width==58&&size.height==30,"list toggle can consume the scroll viewport");
+  for(View row:List.of(master,details)){LinearLayout group=parent(board,row);LinearLayout.LayoutParams params=(LinearLayout.LayoutParams)group.params.get(row);require(params.height==-2&&row.minimum<720,"list row forced an oversized scroll area");}
+ }
  static void click(ModScreens s,Host h,String tag){View v=find(draw(s,h),tag);require(v!=null,"missing row "+tag);v.performClick();}
  static List<String> texts(View v){List<String> s=new ArrayList<>();if(v instanceof TextView)s.add(((TextView)v).getText().toString());if(v instanceof LinearLayout)for(View c:((LinearLayout)v).children)s.addAll(texts(c));return s;}
  static int tagged(View v,String prefix){int n=v.getTag()!=null&&v.getTag().toString().startsWith(prefix)?1:0;if(v instanceof LinearLayout)for(View c:((LinearLayout)v).children)n+=tagged(c,prefix);return n;}
@@ -144,6 +152,32 @@ public class ModScreensProbe {
     LinearLayout value=(LinearLayout)master.children.get(master.children.size()-1);View toggle=value.children.get(0);
     LinearLayout.LayoutParams size=(LinearLayout.LayoutParams)value.params.get(toggle);
     require(toggle instanceof Widgets.Toggle&&size.width==58&&size.height==30,"details toggle can consume the scroll viewport");
+   }else if(args[0].equals("list-toggles")){
+    mod.data.put("enabled",false);second.data.put("enabled",true);ModManager.catalog=List.of(mod,second);
+    Widgets.Board board=draw(screen,h);boundedMaster(board,mod);boundedMaster(board,second);
+    LinearLayout rows=parent(board,find(board,"mod:enable:"+mod.id));
+    require(rows.children.indexOf(find(board,"mod:"+second.id))==rows.children.indexOf(find(board,"mod:enable:"+mod.id))+1,"list inserted a spacer between mods");
+   }else if(args[0].equals("conflict-owners")){
+    mod.data.put("name","Controller UI");second.data.put("name","Other UI");group.put("name","Button style");
+    Map<String,Object> oa=ModFiles.object(options.get(0)),ob=ModFiles.object(options.get(1));oa.put("name","Xbox");ob.put("name","PlayStation");
+    ModManager.catalog=List.of(mod,second);String sa=mod.id+"/"+oa.get("root")+"/romfs",sb=mod.id+"/"+ob.get("root")+"/romfs",sc=second.id+"/base/romfs";
+    ModManager.diagnostics=ModFiles.map("errors",List.of(),"warnings",List.of(ModFiles.map("code","romfs_shadowed","modId",mod.id,"source",sa,"file","UI/LayoutArchive/Common.Product.140","owner",sa,"message","first selected root wins this whole-file replacement")),"romfsWinners",List.of(ModFiles.map("path","UI/LayoutArchive/Common.Product.140","winner",sa,"shadowed",List.of(sb,sc))));
+    h.page=ModScreens.Page.CONFLICTS;Widgets.Board board=draw(screen,h);String visible=String.join("\n",texts(board));
+    require(visible.contains("Controller UI (Button style / Xbox)")&&visible.contains("Controller UI (Button style / PlayStation)")&&visible.contains("Other UI (Common files)"),"RomFS conflict lost mod/choice names");
+    require(!visible.contains(mod.id)&&!visible.contains(second.id)&&!visible.contains(sa)&&!visible.contains(sb),"opaque owner IDs leaked outside diagnostics");
+    for(String tag:List.of("conflict:owner:0:winner","conflict:owner:0:shadowed:0","conflict:owner:0:shadowed:1")){
+      h.page=ModScreens.Page.CONFLICTS;click(screen,h,tag);require(h.page==ModScreens.Page.DETAIL&&screen.title(h.page).equals(tag.endsWith(":1")?"Other UI":"Controller UI"),"RomFS owner did not jump to its mod");
+    }
+    h.page=ModScreens.Page.CONFLICTS;click(screen,h,"mods:diagnostics");String raw=h.activity.clipboard.primary.text;
+    require(raw.equals(ModFiles.json(ModManager.diagnostics))&&raw.contains(mod.id)&&raw.contains(sb),"Copy diagnostics lost raw owner identities");
+    String patch=second.id+"/base/exefs/selected.ips",otherPatch=mod.id+"/"+oa.get("root")+"/exefs/other.ips";
+    ModManager.diagnostics=ModFiles.map("errors",List.of(ModFiles.map("code","patch_overlap","modId",second.id,"source",patch,"file",patch,"owner",otherPatch,"message","selected patches overlap","offset",256L,"length",4L)),"warnings",List.of());
+    h.page=ModScreens.Page.CONFLICTS;visible=String.join("\n",texts(draw(screen,h)));
+    require(visible.contains("Other UI (Common files)")&&visible.contains("Controller UI (Button style / Xbox)")&&visible.contains("selected.ips")&&!visible.contains(mod.id)&&!visible.contains(second.id),"patch ownership remained opaque");
+    click(screen,h,"conflict:"+second.id+":"+patch+":owner");require(screen.title(h.page).equals("Controller UI"),"other patch owner has no details jump");
+    ModManager.diagnostics=ModFiles.map("errors",List.of(),"warnings",List.of(),"romfsWinners",List.of(ModFiles.map("path","shared","winner","missing-owner/base/romfs","shadowed",List.of(sc))));
+    h.page=ModScreens.Page.CONFLICTS;visible=String.join("\n",texts(draw(screen,h)));
+    require(visible.contains("Unavailable mod")&&!visible.contains("missing-owner"),"removed owner exposed an opaque identifier");
    }else if(args[0].equals("list-controls")){
     Widgets.Board board=draw(screen,h);View master=find(board,"mod:enable:"+mod.id),details=find(board,"mod:"+mod.id);require(master!=null&&details!=null&&master!=details,"master and details share activation");
     AccessibilityNodeInfo info=new AccessibilityNodeInfo();master.accessibility.onInitializeAccessibilityNodeInfo(master,info);require(info.checkable&&info.checked&&info.role.equals("android.widget.Switch"),"master state not accessible");
@@ -204,7 +238,7 @@ class ModScreenTests(unittest.TestCase):
                        check=True, text=True, timeout=30)
 
     def test_controller_drafts_actions_and_accessibility(self):
-        for mode in ('order', 'order-cancel', 'order-draft', 'list-controls', 'conflicts', 'draft-conflicts', 'files-search', 'files-mod', 'bounded', 'candidate-pages', 'preview-diagnostics', 'detail-toggle', 'cleanup-row', 'required', 'gate', 'cancel', 'defaults', 'back', 'discard-play', 'save-play'):
+        for mode in ('order', 'order-cancel', 'order-draft', 'list-controls', 'list-toggles', 'conflicts', 'conflict-owners', 'draft-conflicts', 'files-search', 'files-mod', 'bounded', 'candidate-pages', 'preview-diagnostics', 'detail-toggle', 'cleanup-row', 'required', 'gate', 'cancel', 'defaults', 'back', 'discard-play', 'save-play'):
             with self.subTest(mode=mode):
                 p = subprocess.run(['java', *JAVA_FLAGS, '-cp', str(self.classes), 'com.aure.totk.setup.ModScreensProbe', mode,
                                     tempfile.mkdtemp(dir=self.work)], capture_output=True, text=True, timeout=15)

@@ -411,23 +411,40 @@ final class ModScreens {
         List<ModStore.Mod> owners = new ArrayList<>(ModManager.catalog);
         if (ModManager.preview != null) for (ModPackage.Candidate c : ModManager.preview.candidates) owners.add(0, c.mod);
         for (String kind : Arrays.asList("errors", "warnings")) {
-            Object list = result.get(kind); if (!(list instanceof List)) continue;
-            for (Object value : ModFiles.list(list)) {
-                Map<String, Object> issue = ModFiles.object(value); String id = String.valueOf(issue.get("modId")); ModStore.Mod owner = find(id);
+            Object values = result.get(kind); if (!(values instanceof List)) continue;
+            List<Object> issues = ModFiles.list(values); int start = page(body, "conflicts:" + kind, issues.size(), 32);
+            for (int i = start; i < Math.min(start + 32, issues.size()); i++) {
+                Map<String, Object> issue = ModFiles.object(issues.get(i)); String source = ModStore.diagnosticSource(issue);
+                ModStore.Mod owner = ModStore.ownerMod(source, owners); String tag = "conflict:" + issue.get("modId") + ":" + issue.get("file");
                 String label = (kind.equals("errors") ? Strings.MODS_BLOCKING : Strings.MODS_WARNING) + " — " + ModStore.diagnostic(issue, owners);
-                if (owner == null) text(body, label, kind.equals("errors") ? Theme.WARN : Theme.AMBER);
-                else row(body, "conflict:" + id + ":" + issue.get("file"), label, "", () -> { selected = owner.id; host.page(Page.DETAIL); });
+                if (owner == null || find(owner.id) == null) text(body, label, kind.equals("errors") ? Theme.WARN : Theme.AMBER);
+                else row(body, tag, label, "", () -> { selected = owner.id; host.page(Page.DETAIL); });
+                Object other = issue.get("owner");
+                if (other instanceof String && !other.equals(source) && ModStore.ownerMod((String) other, owners) != null)
+                    conflictOwner(body, (String) other, owners, tag + ":owner", "Other owner");
             }
         }
-        Object winners = result.get("romfsWinners");
-        if (winners instanceof List) for (Object value : ModFiles.list(winners)) {
-            Map<String, Object> winner = ModFiles.object(value); List<Object> shadowed = ModFiles.list(winner.get("shadowed")); if (shadowed.isEmpty()) continue;
-            String name = ownerName(String.valueOf(winner.get("winner")), owners); List<String> names = new ArrayList<>(); for (Object id : shadowed) names.add(ownerName(String.valueOf(id), owners));
-            text(body, winner.get("path") + "\n" + name + Strings.MODS_WINS + String.join(", ", names), Theme.AMBER);
+        Object values = result.get("romfsWinners");
+        if (values instanceof List) {
+            List<Object> winners = ModFiles.list(values); int start = page(body, "conflict-files", winners.size(), 16);
+            for (int i = start; i < Math.min(start + 16, winners.size()); i++) {
+                Map<String, Object> winner = ModFiles.object(winners.get(i)); List<Object> shadowed = ModFiles.list(winner.get("shadowed")); if (shadowed.isEmpty()) continue;
+                String source = ModFiles.string(winner, "winner"), key = "conflict:owner:" + i;
+                text(body, ModFiles.string(winner, "path"), Theme.TEXT2);
+                conflictOwner(body, source, owners, key + ":winner", Strings.MODS_WINNING);
+                int first = page(body, key, shadowed.size(), 16);
+                String shadowHint = Strings.MODS_SHADOWED + ModStore.ownerLabel(source, owners);
+                for (int j = first; j < Math.min(first + 16, shadowed.size()); j++)
+                    conflictOwner(body, String.valueOf(shadowed.get(j)), owners, key + ":shadowed:" + j, shadowHint);
+            }
         }
         row(body, "mods:diagnostics", Strings.MODS_COPY_DIAGNOSTICS, Strings.MODS_DIAGNOSTICS_HINT, () -> { ClipboardManager clipboard = activity.getSystemService(ClipboardManager.class); if (clipboard != null) clipboard.setPrimaryClip(ClipData.newPlainText(Strings.MODS, ModFiles.json(result))); host.message(Strings.MODS_COPIED); });
     }
-    private static String ownerName(String id, List<ModStore.Mod> owners) { for (ModStore.Mod mod : owners) if (mod.id.equals(id)) return mod.name(); return id; }
+    private void conflictOwner(LinearLayout body, String source, List<ModStore.Mod> owners, String tag, String role) throws IOException {
+        String label = ModStore.ownerLabel(source, owners); ModStore.Mod mod = ModStore.ownerMod(source, owners);
+        if (mod == null || find(mod.id) == null) text(body, label + "\n" + role, Theme.AMBER);
+        else row(body, tag, label, role, () -> { selected = mod.id; host.page(Page.DETAIL); });
+    }
     private void files(LinearLayout body) {
         EditText query = editor(filter, Strings.MODS_SEARCH); body.addView(query, Widgets.rowParams(80, 10));
         row(body, "mods:search", Strings.MODS_SEARCH, Strings.MODS_FILES_HINT, () -> { filter = query.getText().toString(); fileOffset = 0; loadFiles(); });

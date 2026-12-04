@@ -235,15 +235,52 @@ final class ModStore {
         if (!Boolean.TRUE.equals(result.get("ok"))) throw new ModFiles.Invalid("preflight", diagnosticsSummary(result, mods));
         cancel.check(); ModFiles.atomic(new File(root, "active.txt"), text); return text.split("\n", 2)[0].substring(text.split("\n", 2)[0].lastIndexOf('\t') + 1);
     }
-    static String diagnostic(Map<String, Object> issue, List<Mod> mods) {
-        String id = String.valueOf(issue.getOrDefault("modId", "")), name = id;
-        for (Mod mod : mods) if (mod.id.equals(id)) { name = mod.name(); break; }
+    static Mod ownerMod(String source, List<Mod> mods) {
+        for (Mod mod : mods) if (source.startsWith(mod.id) && (source.length() == mod.id.length() || source.charAt(mod.id.length()) == '/')) return mod;
+        return null;
+    }
+    private static boolean managedSource(String source) {
+        int slash = source.indexOf('/'), length = slash < 0 ? source.length() : slash;
+        if (length == 0 || length > 40) return false;
+        for (int i = 0; i < length; i++) { char c = source.charAt(i); if (!(c >= 'a' && c <= 'z') && !(c >= '0' && c <= '9') && c != '-') return false; }
+        return slash < 0 || source.startsWith("/base/", slash) || source.startsWith("/options/", slash);
+    }
+    static String ownerLabel(String source, List<Mod> mods) throws IOException {
+        if (source.isEmpty()) return "";
+        Mod mod = ownerMod(source, mods);
+        if (mod == null) return managedSource(source) ? "Unavailable mod" : source;
+        if (source.equals(mod.id)) return mod.name();
+        String relative = source.substring(mod.id.length() + 1);
+        if (relative.equals("base") || relative.startsWith("base/")) return mod.name() + " (Common files)";
+        for (Object g : mod.groups()) {
+            Map<String, Object> group = ModFiles.object(g);
+            for (Object o : ModFiles.list(group.get("options"))) {
+                Map<String, Object> option = ModFiles.object(o); String root = ModFiles.string(option, "root");
+                if (relative.startsWith(root) && (relative.length() == root.length() || relative.charAt(root.length()) == '/')) return mod.name() + " (" + group.get("name") + " / " + option.get("name") + ")";
+            }
+        }
+        return mod.name();
+    }
+    private static String diagnosticFile(String file, List<Mod> mods) {
+        if (ownerMod(file, mods) == null && !file.contains("/base/") && !file.contains("/options/")) return file;
+        int exefs = file.indexOf("/exefs/"), romfs = file.indexOf("/romfs/");
+        if (exefs >= 0) return file.substring(exefs + 7);
+        if (romfs >= 0) return file.substring(romfs + 7);
+        if (file.endsWith("/romfs")) return "Game files";
+        int slash = file.indexOf('/'); return slash < 0 ? "" : file.substring(slash + 1);
+    }
+    static String diagnosticSource(Map<String, Object> issue) {
+        Object source = issue.get("source");
+        return String.valueOf(source == null || source.toString().isEmpty() ? issue.getOrDefault("modId", "") : source);
+    }
+    static String diagnostic(Map<String, Object> issue, List<Mod> mods) throws IOException {
+        String name = ownerLabel(diagnosticSource(issue), mods);
         StringBuilder text = new StringBuilder();
         if (!name.isEmpty()) text.append(name).append(": ");
         text.append(issue.getOrDefault("message", "Mod conflict"));
-        for (String key : Arrays.asList("file", "owner")) {
-            Object value = issue.get(key); if (value != null && !value.toString().isEmpty()) text.append("\n").append(value);
-        }
+        Object file = issue.get("file"), owner = issue.get("owner");
+        if (file != null && !file.toString().isEmpty()) text.append("\n").append(diagnosticFile(file.toString(), mods));
+        if (owner != null && !owner.toString().isEmpty()) text.append("\n").append(ownerLabel(owner.toString(), mods));
         Object length = issue.get("length");
         if (length instanceof Number && ((Number) length).longValue() > 0) text.append("\nmain+").append(issue.get("offset")).append(" / ").append(length).append(" bytes");
         return text.toString();

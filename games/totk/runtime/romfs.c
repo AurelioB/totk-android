@@ -236,7 +236,7 @@ static uint64_t overlay_walk(FILE *m,const char *dir,enum OverlayPass pass,host_
    strcpy(name,row.path);strcpy(sha,row.sha);strcpy(orig,row.original);size=row.size;
    need(++rows<=MOD_PLAN_FILES,"[mods] aggregate RomFS inventory exceeds 200000 files");
    ModError conflict;
-   if(mods_romfs_conflict(name,managed_builtins,overlay_managed->id,&conflict))runtime_mods_fail(&conflict);
+   if(mods_romfs_conflict(name,managed_builtins,overlay_managed->id,&conflict)){conflict.source=overlay_managed->path;runtime_mods_fail(&conflict);}
    char parent[4096];strcpy(parent,name);
    for(char *s=parent;(s=strchr(s,'/'))!=NULL;s++){*s=0;uint64_t k=lower(parent);int conflict=k<file_count&&!strcmp(entry_name(entry(k)),parent);*s='/';need(!conflict,"[mods] RomFS parent is an original file");}
    size_t nn=strlen(name);if(nn+1<sizeof parent){memcpy(parent,name,nn);strcpy(parent+nn,"/");uint64_t k=lower(parent);need(!(k<file_count&&!strncmp(entry_name(entry(k)),parent,nn+1)),"[mods] RomFS file replaces an original directory");}
@@ -390,7 +390,7 @@ static void managed_resolve(void) {
   Overlay *o=&overlays[k];if(!o->managed){keep[k]=1;continue;}
   choices[n++]=(ModFileChoice){o->name,o->owner,o->priority,k};
  }
- ModError error={0};if(mods_choices_sort(choices,n,&error))runtime_mods_fail(&error);
+ ModError error={0};if(mods_choices_sort(choices,n,runtime_mods_plan(),&error))runtime_mods_fail(&error);
  for(size_t i=0;i<n;i++){
   if(!i||strcmp(choices[i-1].path,choices[i].path))keep[choices[i].slot]=1;
   else fprintf(stderr,"[mods] code=romfs_shadowed file=%s winner=%s shadowed=%s\n",choices[i].path,choices[mods_choice_lower(choices,n,choices[i].path)].owner,choices[i].owner);

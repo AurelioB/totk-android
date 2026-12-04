@@ -306,9 +306,26 @@ void *mmap(void *p,size_t n,int prot,int flags,int fd,off_t at){
         a=self.root('alpha',b'first');b=self.root('beta',b'second')
         result=self.request('preflight',plan=str(self.plan([a,b])))
         self.assertTrue(result['ok'],result)
-        self.assertEqual(result['romfsWinners'],[{'path':'original','winner':'alpha','shadowed':['beta']}])
+        self.assertEqual(result['romfsWinners'],[{'path':'original','winner':'alpha/base/romfs','shadowed':['beta/base/romfs']}])
         base=self.game/'extracted/v143/romfs/romfs.bin';base.write_bytes(b'broken')
         self.assertFalse(self.request('preflight',plan=str(self.plan([a,b])))['ok'])
+
+    def test_same_mod_option_owners_survive_conflict_diagnostics(self):
+        first = self.root('alpha', b'first')
+        choice_a = self.mods/'alpha/options/group/choice-a'
+        choice_a.parent.mkdir(parents=True)
+        (self.mods/'alpha/base').rename(choice_a)
+        second = self.root('alpha', b'second')
+        choice_b = choice_a.with_name('choice-b')
+        (self.mods/'alpha/base').rename(choice_b)
+        first = first.replace('alpha/base/romfs', 'alpha/options/group/choice-a/romfs')
+        second = second.replace('alpha/base/romfs', 'alpha/options/group/choice-b/romfs')
+        result = self.request('preflight', plan=str(self.plan([first, second])))
+        self.assertTrue(result['ok'], result)
+        self.assertEqual(result['romfsWinners'][0]['winner'], 'alpha/options/group/choice-a/romfs')
+        self.assertEqual(result['romfsWinners'][0]['shadowed'], ['alpha/options/group/choice-b/romfs'])
+        self.assertEqual(result['warnings'][0]['source'], 'alpha/options/group/choice-a/romfs')
+        self.assertEqual(result['warnings'][0]['owner'], 'alpha/options/group/choice-a/romfs')
 
     def test_large_valid_diagnostics_are_bounded_without_losing_counts(self):
         # 500 supported paths already exceed the metadata parser's 1 MiB cap.
@@ -330,7 +347,7 @@ void *mmap(void *p,size_t n,int prot,int flags,int fd,off_t at){
         self.assertEqual(result['romfsWinnerCount'],500)
         self.assertEqual(result['romfsWarningCount'],500)
         self.assertEqual(len(result['romfsWinners']),500)
-        self.assertTrue(all(r['winner']=='alpha' and r['shadowed']==['beta'] for r in result['romfsWinners']))
+        self.assertTrue(all(r['winner']=='alpha/base/romfs' and r['shadowed']==['beta/base/romfs'] for r in result['romfsWinners']))
         self.assertLess(len(result['warnings']),result['romfsWarningCount'])
 
     def test_manifest_truncation_mid_hash_returns_diagnostic_without_crashing(self):

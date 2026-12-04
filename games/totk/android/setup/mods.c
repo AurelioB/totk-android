@@ -16,6 +16,7 @@ static void error_json(Buf *b,const ModError *e) {
     buf_puts(b,"{\"code\":");buf_jstr(b,e->code?e->code:"mods");
     buf_puts(b,",\"modId\":");buf_jstr(b,e->mod_id?e->mod_id:"");
     buf_puts(b,",\"file\":");buf_jstr(b,e->file?e->file:"");
+    buf_puts(b,",\"source\":");buf_jstr(b,e->source?e->source:"");
     buf_printf(b,",\"offset\":%llu,\"length\":%llu,\"owner\":",(unsigned long long)e->offset,(unsigned long long)e->length);buf_jstr(b,e->owner?e->owner:"");
     buf_puts(b,",\"message\":");buf_jstr(b,e->message?e->message:"");buf_puts(b,"}");
 }
@@ -144,7 +145,7 @@ static const char *roots_check(SetupCtx *c,ModPlan *p,ModBase *base,const char *
             char *path=strdup(row.path);if(!path){why="out of memory";break;}
             (*choices)[*count]=(ModFileChoice){path,it->id,k,*count};(*count)++;
             current=path;
-            if(mods_romfs_conflict(path,active,it->id,e)){why=e->message;break;}
+            if(mods_romfs_conflict(path,active,it->id,e)){e->source=it->path;why=e->message;break;}
             size_t i=base_lower(base,row.path);int known=i<base->count&&!strcmp(base_name(base,i),row.path),add=!strcmp(row.original,"-");
             if(known==add){why=known?"manifest adds an existing original":"manifest replacement has no original";break;}
             char parent[4096];strcpy(parent,row.path);
@@ -173,7 +174,7 @@ static const char *roots_check(SetupCtx *c,ModPlan *p,ModBase *base,const char *
         fclose(f);
         if(why){if(!e->code){mods_error(e,"romfs_integrity",it,why);if(current)e->file=current;}return why;}
     }
-    return mods_choices_sort(*choices,*count,e);
+    return mods_choices_sort(*choices,*count,p,e);
 }
 char *setup_mods_preflight_json(const char *text,size_t len,const SetupPins *pins) {
     ModError e={0};const char *game=NULL;Json *j=request_json(text,len,&e,&game);ModPlan plan={.rootfd=-1};ModSafety safety={0};ModBase base={0};
@@ -206,7 +207,7 @@ char *setup_mods_preflight_json(const char *text,size_t len,const SetupPins *pin
         warnings++;
         if(shown_warnings<500&&!warnings_full){
             char message[512];snprintf(message,sizeof message,"Allowed: built-in inactive for this launch. Enabling %s will conflict.",b->setting);
-            row.n=0;ModError note={.code="romfs_builtin_inactive",.mod_id=choices[i].owner,.file=choices[i].path,.owner=b->owner,.message=message};error_json(&row,&note);
+            row.n=0;ModError note={.code="romfs_builtin_inactive",.mod_id=choices[i].owner,.file=choices[i].path,.source=plan.items[choices[i].root].path,.owner=b->owner,.message=message};error_json(&row,&note);
             if(out.n+row.n+256<=response_limit/4){if(shown_warnings++)buf_puts(&out,",");buf_add(&out,row.p,row.n);}else warnings_full=1;
         }
     }
@@ -215,7 +216,7 @@ char *setup_mods_preflight_json(const char *text,size_t len,const SetupPins *pin
         if(end>i+1){
             warnings++;
             if(shown_warnings<500&&!warnings_full){
-                row.n=0;ModError w={.code="romfs_shadowed",.mod_id=choices[i].owner,.file=choices[i].path,.owner=choices[i].owner,.message="first selected root wins this whole-file replacement"};error_json(&row,&w);
+                row.n=0;ModError w={.code="romfs_shadowed",.mod_id=choices[i].owner,.file=choices[i].path,.source=plan.items[choices[i].root].path,.owner=plan.items[choices[i].root].path,.message="first selected root wins this whole-file replacement"};error_json(&row,&w);
                 if(out.n+row.n+256<=response_limit/4){if(shown_warnings++)buf_puts(&out,",");buf_add(&out,row.p,row.n);}
                 else warnings_full=1;
             }
@@ -226,8 +227,8 @@ char *setup_mods_preflight_json(const char *text,size_t len,const SetupPins *pin
     if(!e.code)for(size_t i=0;i<nchoices;){
         size_t end=i+1;while(end<nchoices&&!strcmp(choices[i].path,choices[end].path))end++;winner_count++;
         if(shown<500&&!winners_full){
-            row.n=0;buf_puts(&row,"{\"path\":");buf_jstr(&row,choices[i].path);buf_puts(&row,",\"winner\":");buf_jstr(&row,choices[i].owner);buf_puts(&row,",\"shadowed\":[");
-            for(size_t k=i+1;k<end;k++){if(k>i+1)buf_puts(&row,",");buf_jstr(&row,choices[k].owner);}buf_puts(&row,"]}");
+            row.n=0;buf_puts(&row,"{\"path\":");buf_jstr(&row,choices[i].path);buf_puts(&row,",\"winner\":");buf_jstr(&row,plan.items[choices[i].root].path);buf_puts(&row,",\"shadowed\":[");
+            for(size_t k=i+1;k<end;k++){if(k>i+1)buf_puts(&row,",");buf_jstr(&row,plan.items[choices[k].root].path);}buf_puts(&row,"]}");
             if(out.n+row.n+256<=response_limit){if(shown++)buf_puts(&out,",");buf_add(&out,row.p,row.n);}
             else winners_full=1;
         }

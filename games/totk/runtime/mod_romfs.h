@@ -41,14 +41,14 @@ static inline size_t mods_choice_lower(const ModFileChoice *v,size_t n,const cha
 }
 /* Sorted path runs choose a stable first root. A file at any parent component is
  * a blocking layout conflict, including when another name sorts between them. */
-static inline const char *mods_choices_sort(ModFileChoice *v,size_t n,ModError *e) {
+static inline const char *mods_choices_sort(ModFileChoice *v,size_t n,const ModPlan *plan,ModError *e) {
     qsort(v,n,sizeof *v,mods_choice_order);
     for(size_t i=0;i<n;i++) {
-        if(i&&!strcmp(v[i].path,v[i-1].path)&&v[i].root==v[i-1].root){*e=(ModError){.code="romfs_duplicate",.mod_id=v[i].owner,.file=v[i].path,.owner=v[i-1].owner,.message="duplicate path in one root"};return e->message;}
+        if(i&&!strcmp(v[i].path,v[i-1].path)&&v[i].root==v[i-1].root){*e=(ModError){.code="romfs_duplicate",.mod_id=v[i].owner,.file=v[i].path,.source=plan->items[v[i].root].path,.owner=plan->items[v[i-1].root].path,.message="duplicate path in one root"};return e->message;}
         char parent[4096];strcpy(parent,v[i].path);
         for(char *p=parent;(p=strchr(p,'/'))!=NULL;p++) {
             *p=0;size_t k=mods_choice_lower(v,n,parent);int found=k<n&&!strcmp(v[k].path,parent);*p='/';
-            if(found){*e=(ModError){.code="romfs_prefix",.mod_id=v[i].owner,.file=v[i].path,.owner=v[k].owner,.message="a selected file is also a parent directory"};return e->message;}
+            if(found){*e=(ModError){.code="romfs_prefix",.mod_id=v[i].owner,.file=v[i].path,.source=plan->items[v[i].root].path,.owner=plan->items[v[k].root].path,.message="a selected file is also a parent directory"};return e->message;}
         }
     }
     return NULL;

@@ -14,6 +14,7 @@ static inline void mods_log_string(const char *s) {
 static inline _Noreturn void runtime_mods_fail(const ModError *e) {
     fputs("[mods] {\"ok\":false,\"code\":",stderr);mods_log_string(e->code);
     fputs(",\"modId\":",stderr);mods_log_string(e->mod_id);fputs(",\"file\":",stderr);mods_log_string(e->file);
+    fputs(",\"source\":",stderr);mods_log_string(e->source);
     fprintf(stderr,",\"offset\":%llu,\"length\":%llu,\"owner\":",(unsigned long long)e->offset,(unsigned long long)e->length);mods_log_string(e->owner);
     fputs(",\"message\":",stderr);mods_log_string(e->message);fputs("}\n",stderr);
     runtime_fail("[mods] launch refused; open Mods for diagnostics or start without mods once");
