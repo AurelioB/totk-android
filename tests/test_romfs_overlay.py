@@ -144,10 +144,12 @@ class RomfsOverlayTests(unittest.TestCase):
         self.assertIn('original=lower:0', self.managed([lower, option, base]).stdout)
 
     def test_protected_builtin_and_prefix_layout_conflicts(self):
-        for path in ('System/HeapSize/Product.Nin_NX_NVN.HeapDef.byml.zs',
-                     'Pack/Bootup.Nin_NX_NVN.pack.zs'):
+        for path, settings in (
+            ('System/HeapSize/Product.Nin_NX_NVN.HeapDef.byml.zs', {'TOTK_OUTPUT_RES': '2560x1440'}),
+            ('Pack/Bootup.Nin_NX_NVN.pack.zs', {'TOTK_DRS_MIN': '0.5'})):
             record = self.managed_root('alpha', {path: b'bad'})
-            self.assertIn('romfs_builtin', self.managed([record], expected=2).stderr)
+            self.assertIn(path + '=bad:', self.managed([record]).stdout)
+            self.assertIn('romfs_builtin', self.managed([record], expected=2, **settings).stderr)
         a = self.managed_root('alpha', {'a': b'file', 'a-': b'between'})
         b = self.managed_root('beta', {'a/b': b'child'})
         self.assertIn('romfs_prefix', self.managed([a, b], expected=2).stderr)

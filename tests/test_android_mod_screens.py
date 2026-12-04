@@ -28,19 +28,20 @@ public class View {
 'android/content/ClipData.java': '''package android.content; public class ClipData {public static ClipData newPlainText(String a,String b){return new ClipData();}}''',
 'android/content/ClipboardManager.java': '''package android.content; public class ClipboardManager {public void setPrimaryClip(ClipData d){}}''',
 'android/net/Uri.java': '''package android.net; public class Uri {}''',
+'android/util/TypedValue.java': '''package android.util; public class TypedValue {public static final int COMPLEX_UNIT_PX=0;}''',
 'android/os/Looper.java': '''package android.os;public class Looper {public static Looper getMainLooper(){return new Looper();}}''',
 'android/os/Handler.java': '''package android.os;import java.util.*;public class Handler {static final List<Runnable> pending=new ArrayList<>();public Handler(Looper l){}public boolean postDelayed(Runnable r,long delay){pending.add(r);return true;}public void removeCallbacks(Runnable r){pending.remove(r);}public static void flush(){List<Runnable> work=new ArrayList<>(pending);pending.clear();for(Runnable r:work)r.run();}}''',
 'android/text/Editable.java': '''package android.text; public interface Editable extends CharSequence {}''',
 'android/text/TextWatcher.java': '''package android.text; public interface TextWatcher {void beforeTextChanged(CharSequence s,int a,int b,int c);void onTextChanged(CharSequence s,int a,int b,int c);void afterTextChanged(Editable e);}''',
-'android/widget/TextView.java': '''package android.widget; public class TextView extends android.view.View {public CharSequence text="";public boolean singleLine=true;public TextView(Object c){}public void setText(CharSequence s){text=s;}public CharSequence getText(){return text;}public void setSingleLine(boolean b){singleLine=b;}public void setEllipsize(Object o){}public void setTextColor(int c){}public void setTextSize(float n){}public void setHint(String s){}}''',
+'android/widget/TextView.java': '''package android.widget; public class TextView extends android.view.View {public CharSequence text="";public boolean singleLine=true;public int color,hintColor,background;public TextView(Object c){}public void setText(CharSequence s){text=s;}public CharSequence getText(){return text;}public void setSingleLine(boolean b){singleLine=b;}public void setEllipsize(Object o){}public void setTextColor(int c){color=c;}public void setTextSize(float n){}public void setTextSize(int unit,float n){}public void setHint(String s){}public void setHintTextColor(int c){hintColor=c;}public void setBackgroundColor(int c){background=c;}public void setTypeface(Object face){}}''',
 'android/widget/EditText.java': '''package android.widget; public class EditText extends TextView {public EditText(Object c){super(c);}public void addTextChangedListener(android.text.TextWatcher w){}}''',
-'android/widget/LinearLayout.java': '''package android.widget; import java.util.*; public class LinearLayout extends android.view.View {public final List<android.view.View> children=new ArrayList<>();public LinearLayout(Object c){}public static class LayoutParams {public LayoutParams(int a,int b){}public LayoutParams(int a,int b,int c){}}public void addView(android.view.View v){children.add(v);}public void addView(android.view.View v,Object p){children.add(v);}public int getChildCount(){return children.size();}public android.view.View getChildAt(int i){return children.get(i);}}''',
+'android/widget/LinearLayout.java': '''package android.widget; import java.util.*; public class LinearLayout extends android.view.View {public final List<android.view.View> children=new ArrayList<>();public final Map<android.view.View,Object> params=new HashMap<>();public LinearLayout(Object c){}public static class LayoutParams {public int width,height;public LayoutParams(int a,int b){width=a;height=b;}public LayoutParams(int a,int b,int c){this(a,b);}}public void addView(android.view.View v){children.add(v);}public void addView(android.view.View v,Object p){children.add(v);params.put(v,p);}public int getChildCount(){return children.size();}public android.view.View getChildAt(int i){return children.get(i);}}''',
 'android/widget/ScrollView.java': '''package android.widget; public class ScrollView extends LinearLayout {int y;public ScrollView(Object c){super(c);}public void setFillViewport(boolean b){}public void setVerticalScrollBarEnabled(boolean b){}public int getScrollY(){return y;}public void scrollTo(int x,int y){this.y=y;}}''',
 'ViewContracts.java': r'''package com.aure.totk.setup;
 import android.app.Activity;import android.net.Uri;import android.view.View;import android.widget.*;import java.io.*;import java.util.*;
-class Theme {static final int TEXT=1,TEXT2=2,TEXT3=3,WARN=4,AMBER=5,ZONAI=6;static int u(float n){return (int)n;}static TextView paragraph(Activity a,String s,int size,int color){TextView v=new TextView(a);v.setText(s);return v;}}
+class Theme {static final int TEXT=0xffece5cf,TEXT2=0xffb3b39f,TEXT3=3,WARN=4,AMBER=5,ZONAI=6,SLATE=0xff17221e;static Object regular;static int u(float n){return (int)n;}static float f(float n){return n;}static TextView paragraph(Activity a,String s,int size,int color){TextView v=new TextView(a);v.setText(s);return v;}}
 class Widgets {
- static LinearLayout column(Activity a){return new LinearLayout(a);}static Object margins(Object o,int a,int b,int c,int d){return o;}static Object size(int a,int b){return new Object();}static Object rowParams(int a,int b){return new Object();}
+ static LinearLayout column(Activity a){return new LinearLayout(a);}static LinearLayout row(Activity a){return new LinearLayout(a);}static Object margins(Object o,int a,int b,int c,int d){return o;}static Object size(int a,int b){return new LinearLayout.LayoutParams(a,b);}static Object rowParams(int a,int b){return new Object();}
  static class Board extends LinearLayout {Board(Activity a){super(a);} <T extends View>T put(T v,int a,int b,int c,int d){addView(v);return v;}}
  static class Panel extends LinearLayout {Panel(Activity a,boolean b,int x,int y){super(a);}}
  static class Row extends LinearLayout {final TextView label,hint;Row(Activity a,String l,String h,int x,int y){super(a);setFocusable(true);label=new TextView(a);label.setText(l);hint=new TextView(a);hint.setText(h);addView(label);addView(hint);}void value(View v){addView(v);}void labelColor(int c){}}
@@ -125,6 +126,24 @@ public class ModScreensProbe {
    }else if(args[0].equals("candidate-pages")){
     List<String[]> entries=new ArrayList<>();for(int i=0;i<40;i++)entries.add(new String[]{"load/"+ModStore.TITLE+"/m"+i+"/romfs/file","x"});
     try(ModPackage pack=ModStoreProbe.pack(store,"batch",entries.toArray(new String[0][]))){ModManager.preview=pack;h.page=ModScreens.Page.PREVIEW;require(tagged(draw(screen,h),"mod:name:")==1,"batch created every candidate editor");String first=pack.candidates.get(0).mod.id,next=pack.candidates.get(1).mod.id;click(screen,h,"mods:page:candidates:next");Widgets.Board board=draw(screen,h);require(find(board,"mod:name:"+first)==null&&find(board,"mod:name:"+next)!=null,"batch paging did not expose next candidate");}
+   }else if(args[0].equals("preview-diagnostics")){
+    try(ModPackage pack=ModStoreProbe.pack(store,"Xbox UI",new String[][]{{"romfs/ui","x"}})){
+      pack.prepare(new ModFiles.Cancel(),ModStoreProbe.progress);ModManager.preview=pack;ModStore.Mod candidate=pack.candidates.get(0).mod;
+      ModManager.diagnostics=ModFiles.map("ok",false,"errors",List.of(ModFiles.map("modId",candidate.id,"file","Common.Product.140","owner","native UI layout","message","TOTK_ROMFS_PATCHES conflicts")),"warnings",List.of(ModFiles.map("modId",second.id,"message","later setting note")),"romfsWinners",List.of());
+      h.page=ModScreens.Page.PREVIEW;Widgets.Board board=draw(screen,h);String visible=String.join("\n",texts(board));
+      require(visible.contains("Xbox UI")&&visible.contains("TOTK_ROMFS_PATCHES conflicts")&&visible.contains("native UI layout")&&visible.contains("second")&&visible.contains("later setting note"),"preview lost readable result/owners");
+      require(!visible.contains("\"modId\"")&&!visible.contains("null")&&!visible.contains("main+"),"preview rendered raw diagnostics or absent fields");
+      require(find(board,"mods:diagnostics")!=null,"preview lost Copy diagnostics");
+      EditText edit=(EditText)find(board,"mod:name:"+candidate.id);
+      require(edit.color==Theme.TEXT&&edit.background==Theme.SLATE&&edit.hintColor==Theme.TEXT2,"name editor inherited system light background");
+    }
+   }else if(args[0].equals("detail-toggle")){
+    mod.data.put("enabled",false);ModManager.catalog=List.of(mod,second);click(screen,h,"mod:"+mod.id);
+    Widgets.Row master=(Widgets.Row)find(draw(screen,h),"mod:enable:"+mod.id);
+    require(master!=null&&master.label.getText().toString().contains(mod.name())&&master.hint.getText().toString().equals(Strings.MODS_OFF),"disabled details toggle has no visible label/state");
+    LinearLayout value=(LinearLayout)master.children.get(master.children.size()-1);View toggle=value.children.get(0);
+    LinearLayout.LayoutParams size=(LinearLayout.LayoutParams)value.params.get(toggle);
+    require(toggle instanceof Widgets.Toggle&&size.width==58&&size.height==30,"details toggle can consume the scroll viewport");
    }else if(args[0].equals("list-controls")){
     Widgets.Board board=draw(screen,h);View master=find(board,"mod:enable:"+mod.id),details=find(board,"mod:"+mod.id);require(master!=null&&details!=null&&master!=details,"master and details share activation");
     AccessibilityNodeInfo info=new AccessibilityNodeInfo();master.accessibility.onInitializeAccessibilityNodeInfo(master,info);require(info.checkable&&info.checked&&info.role.equals("android.widget.Switch"),"master state not accessible");
@@ -185,7 +204,7 @@ class ModScreenTests(unittest.TestCase):
                        check=True, text=True, timeout=30)
 
     def test_controller_drafts_actions_and_accessibility(self):
-        for mode in ('order', 'order-cancel', 'order-draft', 'list-controls', 'conflicts', 'draft-conflicts', 'files-search', 'files-mod', 'bounded', 'candidate-pages', 'cleanup-row', 'required', 'gate', 'cancel', 'defaults', 'back', 'discard-play', 'save-play'):
+        for mode in ('order', 'order-cancel', 'order-draft', 'list-controls', 'conflicts', 'draft-conflicts', 'files-search', 'files-mod', 'bounded', 'candidate-pages', 'preview-diagnostics', 'detail-toggle', 'cleanup-row', 'required', 'gate', 'cancel', 'defaults', 'back', 'discard-play', 'save-play'):
             with self.subTest(mode=mode):
                 p = subprocess.run(['java', *JAVA_FLAGS, '-cp', str(self.classes), 'com.aure.totk.setup.ModScreensProbe', mode,
                                     tempfile.mkdtemp(dir=self.work)], capture_output=True, text=True, timeout=15)

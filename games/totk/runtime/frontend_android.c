@@ -1437,41 +1437,7 @@ static int start_refused(void) { mods_boot_stop();if (g_game_lock >= 0) { close(
    start_game reads before anything else), plus TOTK_AUTOLOAD for a session that writes settings.env and starts the game
    directly (the launcher rewrites the file without it), nothing else. Any other key is a stale or foreign writer and is
    ignored; a developer's options belong in <game>/totk.env, which is read after it and wins. */
-static const char *const settings_keys[] = {
-    "TOTK_FPS60", "TOTK_GPU_TIME", "TOTK_FRAMEGEN", "TOTK_RENDER_RES", "TOTK_ACQUIRE_SLACK", "TOTK_POST_SCALE", "TOTK_POST_SHARPNESS",
-    "TOTK_POST_SGSR_SHARPNESS", "TOTK_FXAA", "TOTK_POST_AA", "TOTK_SHADOW_RES", "TOTK_OPERATION_MODE", "TOTK_NATIVE_UI",
-    "TOTK_OVERLAY", "TOTK_OVERLAY_POS", "TOTK_COMPANION", "TOTK_FACE_BUTTONS", "TOTK_AUDIO_PREFILL_MS", "TOTK_LOCALE",
-    "TOTK_LANG", "TOTK_RUMBLE", "TOTK_RUMBLE_GAIN", "TOTK_GYRO", "TOTK_AUTOLOAD",
-    "TOTK_VK_SPLIT_PASS_DRAWS", "TOTK_ADPF_GPU",
-    "TOTK_FPS60_HYSTERESIS",
-    /* frame generation timing block */
-    "TOTK_REALTIME", "TOTK_FRAME_LAG", "TOTK_FPS_AUTO", "DM_PRESENT_HZ", "DM_PRESENT_INTERVAL", "TOTK_PRESENT_SLOTS",
-    "TOTK_VK_PRESENT", "TOTK_ACQUIRE_CLOCK", "TOTK_PACE", "TOTK_ASYNC_REPLAY",
-    /* Own-clock producers and validated display-rate requests (not observed modes). */
-    "TOTK_UNCAPPED", "TOTK_UNCAPPED_HZ", "TOTK_UNCAPPED_INTERVAL",
-    /* Accept existing Thor settings.env files; the menu now relies on the runtime default. */
-    "TOTK_UNCAPPED_DISPLAY_LOCK",
-    "TOTK_FRAME_RATE_HINT", "TOTK_FRAME_RATE_HINT_HZ",
-    "TOTK_DATA_DIR",
-};
-static int settings_key(const char *name) {
-    for (size_t i = 0; i < sizeof settings_keys / sizeof *settings_keys; i++) if (!strcmp(name, settings_keys[i])) return 1;
-    return 0;
-}
-/* One line of an env file: 1 and NAME / value for an assignment ("export " and one level of quotes allowed), 0 for a blank
-   or comment line, -1 (with *name at the line) for anything else. */
-static int env_line(char *line, char **name, char **value) {
-    char *s = line; while (*s == ' ' || *s == '\t') s++;
-    size_t n = strlen(s); while (n && (s[n - 1] == '\n' || s[n - 1] == '\r' || s[n - 1] == ' ')) s[--n] = 0;
-    *name = s;
-    if (!*s || *s == '#') return 0;
-    if (!strncmp(s, "export ", 7)) s += 7;
-    char *eq = strchr(s, '='); if (!eq || eq == s) return -1;
-    *eq = 0; char *v = eq + 1;
-    size_t vn = strlen(v); if (vn >= 2 && (v[0] == '"' || v[0] == '\'') && v[vn - 1] == v[0]) { v[vn - 1] = 0; v++; }
-    *name = s; *value = v;
-    return 1;
-}
+#include "android_launch_env.h"
 /* settings.env's TOTK_DATA_DIR (the last one, as the parser would apply it), without touching the environment: 1 if set. */
 static int settings_data_dir(const char *path, char *out, size_t cap) {
     FILE *f = fopen(path, "r"); if (!f) return 0;
@@ -1771,11 +1737,11 @@ static void *game_thread(void *arg) {
  * Native-UI output policy remains limited to a docked request for native UI. */
 static void android_native_ui_mode_policy(void) {
     const char *scene=getenv("TOTK_SCENE_SCALE"), *aa=getenv("TOTK_SCENE_AA");
-    if ((scene && (!strcmp(scene,"sgsr") || !strcmp(scene,"fsr"))) || (aa && !strcmp(aa,"smaa"))) {
+    if (android_scene_composition(scene,aa)) {
         /* Scene filtering precedes UI, so use the host composition path even
          * when a stale NATIVE_UI=0 was left in totk.env. This is opt-in only. */
         setenv("TOTK_NATIVE_UI","1",1);
-        setenv("TOTK_OUTPUT_RES","0",1);
+        setenv("TOTK_OUTPUT_RES",android_guest_output(getenv("TOTK_OUTPUT_RES"),1,1,1),1);
         setenv("TOTK_APP_WIDTH","1920",1);
         fprintf(stderr,"[totk-app] scene policy: scale=%s AA=%s; native composition effective=1; shipping guest canvas, window-sized output (process only; totk.env unchanged)\n",scene?scene:"off",aa?aa:"off");
         return;
@@ -1788,7 +1754,7 @@ static void android_native_ui_mode_policy(void) {
     }
     if (!ui || strcmp(ui,"1") || handheld) return;
     const char *output=getenv("TOTK_OUTPUT_RES");
-    if (!output || !*output || !strcmp(output,"auto")) setenv("TOTK_OUTPUT_RES","0",1);
+    if (!output || !*output || !strcmp(output,"auto")) setenv("TOTK_OUTPUT_RES",android_guest_output(output,1,handheld,0),1);
     setenv("TOTK_NATIVE_UI","0",1);
     fprintf(stderr,"[totk-app] native UI mode policy: docked requested=1 effective=0; shipping guest UI, OUTPUT_RES=%s APP_WIDTH=%s (process only; totk.env unchanged)\n",
         getenv("TOTK_OUTPUT_RES"),getenv("TOTK_APP_WIDTH"));

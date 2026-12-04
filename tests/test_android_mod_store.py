@@ -189,6 +189,21 @@ public class ModStoreProbe {
       api.accept=true; String desired=ModFiles.json(store.load().get(0).data); store.publish(true,new ModFiles.Cancel(),progress);
       require(Files.readAllLines(new File(store.root,"active.txt").toPath()).size()==1,"vanilla has payload"); require(ModFiles.json(store.load().get(0).data).equals(desired),"vanilla changed settings"); break;
     }
+    case "later-setting": {
+      Api settingsApi=new Api(){
+        public Map<String,Object> preflight(File selected,File plan)throws IOException{
+          boolean blocked=new File(selected,"totk.env").exists();
+          String id=Files.readString(plan.toPath()).split("\n")[1].split("\t")[1];
+          return ModFiles.map("ok",!blocked,"errors",blocked?List.of(ModFiles.map("code","romfs_builtin","modId",id,"file","UI/LayoutArchive/Common.Product.140","owner","native UI layout","message","TOTK_ROMFS_PATCHES conflicts")):List.of(),"warnings",List.of());
+        }
+      };
+      ModStore selected=new ModStore(game,settingsApi);ModStore.Mod mod=install(selected,"Xbox UI");
+      selected.publish(false,new ModFiles.Cancel(),progress);File active=new File(selected.root,"active.txt");String before=Files.readString(active.toPath());
+      Files.writeString(new File(game,"totk.env").toPath(),"TOTK_ROMFS_PATCHES=wide-ui\n");
+      try{selected.publish(false,new ModFiles.Cancel(),progress);throw new AssertionError("changed setting reused old validation");}
+      catch(ModFiles.Invalid blocked){require(blocked.getMessage().contains(mod.name())&&blocked.getMessage().contains("TOTK_ROMFS_PATCHES")&&!blocked.getMessage().contains("\"modId\""),"Play refusal lost readable mod/setting");}
+      require(Files.readString(active.toPath()).equals(before),"blocked launch published another plan");break;
+    }
     case "safety": {
       Api missing = new Api() {
         public Map<String,Object> preflight(File game,File plan)throws IOException {
@@ -261,7 +276,7 @@ class ModStoreTests(unittest.TestCase):
                        check=True, text=True, timeout=30)
 
     def test_catalog_options_recovery_and_launch(self):
-        for mode in ('catalog', 'journal', 'options', 'priority', 'refusals', 'variants', 'common-variants', 'declaration-edges', 'split-seam', 'multi-journal', 'migration-rollback', 'cleanup-pending', 'preflight', 'safety', 'quarantine', 'migration', 'replace', 'launch', 'launch-main-check'):
+        for mode in ('catalog', 'journal', 'options', 'priority', 'refusals', 'variants', 'common-variants', 'declaration-edges', 'split-seam', 'multi-journal', 'migration-rollback', 'cleanup-pending', 'preflight', 'later-setting', 'safety', 'quarantine', 'migration', 'replace', 'launch', 'launch-main-check'):
             with self.subTest(mode=mode):
                 case = tempfile.mkdtemp(dir=self.work)
                 result = subprocess.run(['java', *JAVA_FLAGS, '-cp', str(self.classes), 'com.aure.totk.setup.ModStoreProbe', mode, case],

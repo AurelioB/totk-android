@@ -232,8 +232,29 @@ final class ModStore {
     String publish(boolean vanilla, ModFiles.Cancel cancel, ModFiles.Progress progress) throws IOException {
         if (!vanilla) recover(); List<Mod> mods = vanilla ? Collections.emptyList() : load(); String text = plan(mods, vanilla);
         Map<String, Object> result = preflight(mods, vanilla, cancel, progress);
-        if (!Boolean.TRUE.equals(result.get("ok"))) throw new ModFiles.Invalid("preflight", ModFiles.json(result));
+        if (!Boolean.TRUE.equals(result.get("ok"))) throw new ModFiles.Invalid("preflight", diagnosticsSummary(result, mods));
         cancel.check(); ModFiles.atomic(new File(root, "active.txt"), text); return text.split("\n", 2)[0].substring(text.split("\n", 2)[0].lastIndexOf('\t') + 1);
+    }
+    static String diagnostic(Map<String, Object> issue, List<Mod> mods) {
+        String id = String.valueOf(issue.getOrDefault("modId", "")), name = id;
+        for (Mod mod : mods) if (mod.id.equals(id)) { name = mod.name(); break; }
+        StringBuilder text = new StringBuilder();
+        if (!name.isEmpty()) text.append(name).append(": ");
+        text.append(issue.getOrDefault("message", "Mod conflict"));
+        for (String key : Arrays.asList("file", "owner")) {
+            Object value = issue.get(key); if (value != null && !value.toString().isEmpty()) text.append("\n").append(value);
+        }
+        Object length = issue.get("length");
+        if (length instanceof Number && ((Number) length).longValue() > 0) text.append("\nmain+").append(issue.get("offset")).append(" / ").append(length).append(" bytes");
+        return text.toString();
+    }
+    static String diagnosticsSummary(Map<String, Object> result, List<Mod> mods) throws IOException {
+        List<String> lines = new ArrayList<>();
+        for (String kind : Arrays.asList("errors", "warnings")) {
+            Object values = result.get(kind); if (!(values instanceof List)) continue;
+            for (Object value : ModFiles.list(values)) lines.add((kind.equals("errors") ? "Blocked — " : "Note — ") + diagnostic(ModFiles.object(value), mods));
+        }
+        return lines.isEmpty() ? Boolean.TRUE.equals(result.get("ok")) ? "No mod conflicts for this launch." : "Mod validation did not accept this launch." : String.join("\n\n", lines);
     }
     List<String> cleanupPending() throws IOException {
         List<String> pending = new ArrayList<>(); if (!root.exists()) return pending;

@@ -151,6 +151,106 @@ void *mmap(void *p,size_t n,int prot,int flags,int fd,off_t at){
         manifest = f'original\t{len(data)}\t{hashlib.sha256(data).hexdigest()}\t{hashlib.sha256(b"base00").hexdigest()}\n'.encode()
         (root/'manifest.tsv').write_bytes(manifest)
         return f'romfs\t{ident}\t{ident}/base/romfs\t{hashlib.sha256(manifest).hexdigest()}\n'
+    def builtin_root(self, path):
+        root = self.mods/'alpha/base/romfs'
+        payload = root/path
+        payload.parent.mkdir(parents=True, exist_ok=True)
+        payload.write_bytes(b'user')
+        manifest = f'{path}\t4\t{hashlib.sha256(b"user").hexdigest()}\t-\n'.encode()
+        (root/'manifest.tsv').write_bytes(manifest)
+        return self.plan([f'romfs\talpha\talpha/base/romfs\t{hashlib.sha256(manifest).hexdigest()}\n'])
+
+    def builtin_overlay(self, directory, path):
+        target = directory/path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b'builtin')
+        (directory/'manifest.tsv').write_text(f'{path}\t7\t{hashlib.sha256(b"builtin").hexdigest()}\t-\n')
+
+    def overlay_runtime(self, plan, **settings):
+        env = {k:v for k,v in os.environ.items() if not k.startswith('TOTK_')}
+        env.update(TOTK_MODS_PLAN=str(plan), **settings)
+        return subprocess.run([self.overlay, self.game/'extracted/v143/romfs/romfs.bin', self.mods/'alpha/base/romfs'],
+                              cwd=self.game, env=env, text=True, capture_output=True, timeout=5)
+
+    def test_builtin_activation_preflight_runtime_and_later_enable(self):
+        cases = (
+            ('System/HeapSize/Product.Nin_NX_NVN.HeapDef.byml.zs', 'TOTK_OUTPUT_RES', '2560x1440'),
+            ('Pack/Bootup.Nin_NX_NVN.pack.zs', 'TOTK_DRS_MIN', '0.5'),
+            ('UI/LayoutArchive/Common.Product.140.Nin_NX_NVN.blarc.zs', 'TOTK_ROMFS_PATCHES', 'wide-ui'),
+            ('Event/EventFlow/DmF_SY_GameOver.bfevfl.zs', 'TOTK_ROMFS_PATCHES', 'game-over'),
+        )
+        for path, key, value in cases:
+            with self.subTest(path=path):
+                (self.game/'totk.env').write_text('')
+                plan = self.builtin_root(path)
+                inactive = self.request('preflight', plan=str(plan))
+                self.assertTrue(inactive['ok'], inactive)
+                self.assertEqual(inactive['warnings'][0]['code'], 'romfs_builtin_inactive')
+                self.assertIn(key, inactive['warnings'][0]['message'])
+                self.assertEqual(self.overlay_runtime(plan).returncode, 0)
+                if key == 'TOTK_ROMFS_PATCHES':
+                    self.builtin_overlay(self.game/value, path)
+                (self.game/'totk.env').write_text(f'export {key}="{value}"\n')
+                active = self.request('preflight', plan=str(plan))
+                self.assertFalse(active['ok'], active)
+                self.assertEqual(active['errors'][0]['code'], 'romfs_builtin')
+                self.assertEqual(active['errors'][0]['modId'], 'alpha')
+                self.assertIn(key, active['errors'][0]['message'])
+                run = self.overlay_runtime(plan, **{key:value})
+                self.assertEqual(run.returncode, 2, run.stderr)
+                self.assertIn('romfs_builtin', run.stderr)
+
+    def test_launch_file_precedence_defaults_and_output_policy(self):
+        plan = self.builtin_root('System/HeapSize/Product.Nin_NX_NVN.HeapDef.byml.zs')
+        private = self.game/'private'
+        private.mkdir()
+        settings = private/'settings.env'
+        developer = self.game/'totk.env'
+        settings.write_text("TOTK_RENDER_RES=1920x1080\nTOTK_DRS_MIN=0.5\n")
+        self.assertFalse(self.request('preflight', plan=str(plan), privateDir=str(private))['ok'])
+        developer.write_text("export TOTK_RENDER_RES='1280x720'\nTOTK_OUTPUT_RES=0\n")
+        self.assertTrue(self.request('preflight', plan=str(plan), privateDir=str(private))['ok'])
+        for text, blocked in (
+            ('TOTK_OUTPUT_RES=2560x1440\n', True),
+            ('TOTK_NATIVE_UI=1\nTOTK_OUTPUT_RES=2560x1440\n', False),
+            ('TOTK_OPERATION_MODE=docked\nTOTK_NATIVE_UI=1\nTOTK_OUTPUT_RES=2560x1440\n', True),
+            ('TOTK_SCENE_SCALE=sgsr\nTOTK_OUTPUT_RES=2560x1440\n', False),
+            ('TOTK_SCENE_AA=smaa\nTOTK_RENDER_RES=1920x1080\n', True),
+        ):
+            settings.write_text('')
+            developer.write_text(text)
+            self.assertEqual(not self.request('preflight', plan=str(plan), privateDir=str(private))['ok'], blocked, text)
+        auto = self.game/'extracted/v143/romfs-patches-out/2560x1440'
+        auto.mkdir(parents=True)
+        (auto/'manifest.tsv').write_text('')
+        developer.write_text('')
+        self.assertFalse(self.request('preflight', plan=str(plan))['ok'])
+        developer.write_text('TOTK_OPERATION_MODE=docked\nTOTK_NATIVE_UI=1\n')
+        self.assertTrue(self.request('preflight', plan=str(plan))['ok'])
+        settings.write_text('TOTK_DRS_MIN=0.5\nTOTK_ROMFS_PATCHES=anything\n')
+        developer.write_text('TOTK_OUTPUT_RES=0\n')
+        plan = self.builtin_root('Pack/Bootup.Nin_NX_NVN.pack.zs')
+        self.assertTrue(self.request('preflight', plan=str(plan), privateDir=str(private))['ok'])
+        developer.write_text('TOTK_DRS_MIN=0.5\n')
+        self.assertFalse(self.request('preflight', plan=str(plan), privateDir=str(private))['ok'])
+        self.assertTrue(self.request('preflight', plan=str(self.plan([])), privateDir=str(private))['ok'])
+
+    def test_selected_default_disabled_and_output_scene_manifest_membership(self):
+        path = 'UI/LayoutArchive/Common.Product.140.Nin_NX_NVN.blarc.zs'
+        plan = self.builtin_root(path)
+        default = self.game/'extracted/v143/romfs-patches'
+        self.builtin_overlay(default, path)
+        self.assertFalse(self.request('preflight', plan=str(plan))['ok'])
+        self.assertIn('romfs_builtin', self.overlay_runtime(plan, TOTK_ROMFS_PATCHES=str(default)).stderr)
+        (self.game/'totk.env').write_text('TOTK_ROMFS_PATCHES=0\n')
+        self.assertTrue(self.request('preflight', plan=str(plan))['ok'])
+        self.assertEqual(self.overlay_runtime(plan, TOTK_ROMFS_PATCHES='0').returncode, 0)
+        output = self.game/'scene-overlays/1920x1080-scene-1920x1080'
+        self.builtin_overlay(output, path)
+        (self.game/'totk.env').write_text('TOTK_ROMFS_PATCHES=0\nTOTK_ROMFS_PATCHES_OUT=scene-overlays\nTOTK_OUTPUT_RES=0\nTOTK_RENDER_RES=1920x1080\n')
+        self.assertFalse(self.request('preflight', plan=str(plan))['ok'])
+        (self.game/'totk.env').write_text('TOTK_ROMFS_PATCHES=0\nTOTK_ROMFS_PATCHES_OUT=scene-overlays\nTOTK_OUTPUT_RES=0\nTOTK_RENDER_RES=1280x720\n')
+        self.assertTrue(self.request('preflight', plan=str(plan))['ok'])
 
     def runtime(self, path=None, expected=0, **extra):
         env={k:v for k,v in os.environ.items() if not k.startswith('TOTK_')}

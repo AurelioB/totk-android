@@ -102,8 +102,8 @@ class SettingsTests(unittest.TestCase):
 
     def test_allowlist_matches_the_runtime(self):
         import re
-        source = FRONTEND.read_text()
-        block = source[source.index('settings_keys[] = {'):]
+        source = (FRONTEND.parent / 'android_launch_env.h').read_text()
+        block = source[source.index('keys[] = {'):]
         block = block[:block.index('};')]
         self.assertEqual(set(re.findall(r'"([A-Z0-9_]+)"', block)), ALLOWED)
 
@@ -196,8 +196,7 @@ class SettingsTests(unittest.TestCase):
         if not compiler or not shutil.which(compiler[0]):
             self.skipTest('A native C compiler is required')
         source = FRONTEND.read_text()
-        parser = source[source.index('static const char *const settings_keys[] = {'):
-                        source.index('static void env_default(')]
+        parser = (FRONTEND.parent / 'android_launch_env.h').read_text() + source[source.index('/* settings.env\'s TOTK_DATA_DIR'):source.index('static void env_default(')]
         with tempfile.TemporaryDirectory(prefix='totk-forty-parser-') as temp:
             directory = Path(temp)
             probe = directory / 'probe.c'
@@ -353,8 +352,7 @@ class SettingsTests(unittest.TestCase):
         if not compiler or not shutil.which(compiler[0]):
             self.skipTest('A native C compiler is required')
         source = FRONTEND.read_text()
-        parser = source[source.index('static const char *const settings_keys[] = {'):
-                        source.index('static void env_default(')]
+        parser = (FRONTEND.parent / 'android_launch_env.h').read_text() + source[source.index('/* settings.env\'s TOTK_DATA_DIR'):source.index('static void env_default(')]
         start = source[source.index('static int start_game('):]
         self.assertLess(start.index('settings_file(p);'), start.index('env_file(p);'))
         with tempfile.TemporaryDirectory(prefix='totk-policy-parser-') as temp:
@@ -388,8 +386,7 @@ class SettingsTests(unittest.TestCase):
         if not compiler or not shutil.which(compiler[0]):
             self.skipTest('A native C compiler is required')
         source = FRONTEND.read_text()
-        parser = source[source.index('static const char *const settings_keys[] = {'):
-                        source.index('static void env_default(')]
+        parser = (FRONTEND.parent / 'android_launch_env.h').read_text() + source[source.index('/* settings.env\'s TOTK_DATA_DIR'):source.index('static void env_default(')]
         start = source[source.index('static int start_game('):]
         self.assertLess(start.index('settings_file(p);'), start.index('env_file(p);'))
         with tempfile.TemporaryDirectory(prefix='totk-settings-parser-') as temp:

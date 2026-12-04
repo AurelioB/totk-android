@@ -6,6 +6,7 @@
 #include "../../runtime/mod_romfs.h"
 #include "../../runtime/mod_builtin.h"
 #include "../../runtime/romfs_proof.h"
+#include "../../runtime/mod_romfs_settings.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,6 +24,36 @@ static Json *request_json(const char *text,size_t len,ModError *e,const char **g
     const char *g=j?json_str(j,"gameDir"):NULL;
     if(!g||g[0]!='/'||strlen(g)>=SETUP_PATH-128){mods_error(e,"request",NULL,"request needs an absolute gameDir");if(j){json_free(j);free(j);}return NULL;}
     *game=g;return j;
+}
+typedef struct { const char *key; char *value; } LaunchValue;
+typedef struct { LaunchValue values[9]; } LaunchEnv;
+static const char *launch_get(void *ctx,const char *key) {
+    LaunchEnv *env=ctx;
+    for(size_t i=0;i<9;i++)if(!strcmp(env->values[i].key,key))return env->values[i].value;
+    return NULL;
+}
+static int launch_file(LaunchEnv *env,const char *path,int menu) {
+    FILE *f=fopen(path,"r");if(!f)return errno==ENOENT?0:-1;
+    char line[2048],*key,*value;int rc=0;
+    while(!rc&&fgets(line,sizeof line,f))if(env_line(line,&key,&value)==1&&(!menu||settings_key(key))){
+        for(size_t i=0;i<9;i++)if(!strcmp(env->values[i].key,key)){
+            char *copy=strdup(value);if(!copy){rc=-1;break;}free(env->values[i].value);env->values[i].value=copy;break;
+        }
+    }
+    if(ferror(f))rc=-1;
+    fclose(f);return rc;
+}
+static int launch_builtins(const char *game,const char *priv,unsigned *active) {
+    LaunchEnv env={.values={{"TOTK_ROMFS_PATCHES",NULL},{"TOTK_ROMFS_PATCHES_OUT",NULL},{"TOTK_OUTPUT_RES",NULL},
+        {"TOTK_RENDER_RES",NULL},{"TOTK_NATIVE_UI",NULL},{"TOTK_OPERATION_MODE",NULL},{"TOTK_SCENE_SCALE",NULL},
+        {"TOTK_SCENE_AA",NULL},{"TOTK_DRS_MIN",NULL}}};
+    int rc=0;char path[8192];
+    for(size_t i=0;i<9;i++){const char *value=getenv(env.values[i].key);if(value&&!(env.values[i].value=strdup(value)))rc=-1;}
+    if(!rc&&priv&&mods_launch_path(path,sizeof path,priv,".","settings.env"))rc=launch_file(&env,path,1);
+    if(!rc&&mods_launch_path(path,sizeof path,game,".","totk.env"))rc=launch_file(&env,path,0);
+    if(!rc)*active=mods_romfs_active(game,launch_get,&env);
+    for(size_t i=0;i<9;i++)free(env.values[i].value);
+    return rc;
 }
 static char *finish(Buf *b) {if(b->oom){buf_free(b);return NULL;}return b->p;}
 static int range_hash(SetupCtx *c,const RomfsImage *img,uint64_t off,uint64_t n,const char *want) {
@@ -91,7 +122,7 @@ static int root_reuse(SetupCtx *c,const ModBase *base,const ModPlanItem *it,cons
     fclose(f);
     uint8_t digest[32];sha256_final(&identity,digest);return ok&&!memcmp(saved,digest,32);
 }
-static const char *roots_check(SetupCtx *c,ModPlan *p,ModBase *base,const char *plan_path,const char *priv,ModFileChoice **choices,size_t *count,size_t *reused,ModError *e) {
+static const char *roots_check(SetupCtx *c,ModPlan *p,ModBase *base,const char *plan_path,const char *priv,unsigned active,ModFileChoice **choices,size_t *count,size_t *reused,ModError *e) {
     size_t cap=0;*choices=NULL;*count=0;
     for(size_t k=0;k<p->count;k++) {
         ModPlanItem *it=&p->items[k];if(it->patch)continue;
@@ -113,7 +144,7 @@ static const char *roots_check(SetupCtx *c,ModPlan *p,ModBase *base,const char *
             char *path=strdup(row.path);if(!path){why="out of memory";break;}
             (*choices)[*count]=(ModFileChoice){path,it->id,k,*count};(*count)++;
             current=path;
-            const char *owner=mods_romfs_protected(row.path);if(owner){mods_error(e,"romfs_builtin",it,"selected game file is owned by a native built-in (also when disabled)");e->file=path;e->owner=owner;why=e->message;break;}
+            if(mods_romfs_conflict(path,active,it->id,e)){why=e->message;break;}
             size_t i=base_lower(base,row.path);int known=i<base->count&&!strcmp(base_name(base,i),row.path),add=!strcmp(row.original,"-");
             if(known==add){why=known?"manifest adds an existing original":"manifest replacement has no original";break;}
             char parent[4096];strcpy(parent,row.path);
@@ -148,6 +179,7 @@ char *setup_mods_preflight_json(const char *text,size_t len,const SetupPins *pin
     ModError e={0};const char *game=NULL;Json *j=request_json(text,len,&e,&game);ModPlan plan={.rootfd=-1};ModSafety safety={0};ModBase base={0};
     SetupCtx c;setup_ctx_init(&c,game?game:"",NULL,NULL,NULL);if(pins)c.pins=*pins;
     ModFileChoice *choices=NULL;size_t nchoices=0,reused=0;ModIpsRecord *records=NULL;unsigned nrecords=0;const char *state="missing";
+    unsigned active=0;
     if(j){
         const char *path=json_str(j,"plan");
         if(!path||path[0]!='/')mods_error(&e,"request",NULL,"request needs an absolute candidate plan");
@@ -156,7 +188,11 @@ char *setup_mods_preflight_json(const char *text,size_t len,const SetupPins *pin
             const char *why=mods_load_safety(sp,TOTK_PIN_ANDROID_MOD_SAFETY_SHA256,c.pins.rewritten[0],sha256_buf_hex,&safety);state=why?why:"ok";
             if(plan.npatch&&why)mods_error(&e,!strcmp(why,"missing")?"safety_missing":"safety_stale",NULL,"prepare exact main safety metadata before enabling code patches");
             else if(plan.npatch)mods_patch_set(&plan,sha256_buf_hex,&safety,mods_builtin_owner,UINT64_MAX,&records,&nrecords,&e);
-            if(!e.code&&plan.nroot){if(base_open(&c,game,&base))mods_error(&e,"base_integrity",NULL,"verified base RomFS index/image is missing or differs from the game pin");else roots_check(&c,&plan,&base,path,json_str(j,"privateDir"),&choices,&nchoices,&reused,&e);}
+            if(!e.code&&plan.nroot){
+                if(launch_builtins(game,json_str(j,"privateDir"),&active))mods_error(&e,"launch_settings",NULL,"cannot read the effective launch settings");
+                else if(base_open(&c,game,&base))mods_error(&e,"base_integrity",NULL,"verified base RomFS index/image is missing or differs from the game pin");
+                else roots_check(&c,&plan,&base,path,json_str(j,"privateDir"),active,&choices,&nchoices,&reused,&e);
+            }
         }
     }
     Buf out={0};buf_printf(&out,"{\"ok\":%s,\"errors\":[",e.code?"false":"true");if(e.code)error_json(&out,&e);buf_puts(&out,"],\"warnings\":[");
@@ -164,6 +200,16 @@ char *setup_mods_preflight_json(const char *text,size_t len,const SetupPins *pin
      * even 500 rows much larger than installed metadata. Leave space for the complete counts. */
     const size_t response_limit=2u<<20;
     size_t winner_count=0,shown=0,warnings=0,shown_warnings=0;int warnings_full=0,winners_full=0;Buf row={0};
+    if(!e.code)for(size_t i=0;i<nchoices;i++){
+        const ModRomfsBuiltin *b=mods_romfs_builtin(choices[i].path);
+        if(!b||(b->flag&active))continue;
+        warnings++;
+        if(shown_warnings<500&&!warnings_full){
+            char message[512];snprintf(message,sizeof message,"Allowed: built-in inactive for this launch. Enabling %s will conflict.",b->setting);
+            row.n=0;ModError note={.code="romfs_builtin_inactive",.mod_id=choices[i].owner,.file=choices[i].path,.owner=b->owner,.message=message};error_json(&row,&note);
+            if(out.n+row.n+256<=response_limit/4){if(shown_warnings++)buf_puts(&out,",");buf_add(&out,row.p,row.n);}else warnings_full=1;
+        }
+    }
     if(!e.code)for(size_t i=0;i<nchoices;){
         size_t end=i+1;while(end<nchoices&&!strcmp(choices[i].path,choices[end].path))end++;
         if(end>i+1){

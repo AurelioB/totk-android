@@ -857,6 +857,14 @@ public final class SetupActivity extends Activity implements SetupService.Listen
      * error"), so Home says so and offers Build shaders instead. */
     private void launchGame() { launchGame(false); }
     private void launchGame(boolean anyway) {
+        // A live session owns its launch plan. Returning to it must never prepare or publish another one.
+        if (InstallState.gameState(this).state == GameLock.State.GAME) {
+            try { GameLaunch.start(this); }
+            catch (RuntimeException failedStart) { if (!ui) showUi(); showNote(Strings.gameLockError(failedStart.toString())); return; }
+            gameError = null; vanillaModsOnce = false;
+            finish(); overridePendingTransition(0, 0);
+            return;
+        }
         if (ModManager.pending()) { if (!ui) showUi(); showNote(Strings.MODS_FINISH_IMPORT); return; }
         if (!InstallState.read(this).seedUsable()) {
             seedRefused = true;

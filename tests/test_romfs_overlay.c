@@ -42,7 +42,8 @@ int main(int argc, char **argv) {
     if (image_digest && strlen(image_digest) == 64) romfs_image_sha256 = image_digest;
 
     if(getenv("TOTK_MODS_PLAN")){
-        setenv("TOTK_ROMFS_PATCHES","0",1);overlay_init(".");strcpy(mount_name,"rom");
+        if(!getenv("TOTK_ROMFS_PATCHES"))setenv("TOTK_ROMFS_PATCHES","0",1);
+        overlay_init(".");strcpy(mount_name,"rom");
         const char *swap=getenv("TOTK_MOD_TEST_SWAP");if(swap){unlink(swap);symlink(argv[1],swap);}
         for(size_t k=0;k<noverlay;k++){
             char path[8192],bytes[256]={0};uint64_t h,n;snprintf(path,sizeof path,"rom:/%s",overlays[k].name);

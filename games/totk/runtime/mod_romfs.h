@@ -3,12 +3,23 @@
 #include "mod_plan.h"
 #include <inttypes.h>
 typedef struct {char *path,*sha,*original;uint64_t size;} ModRomfsRow;
-static inline const char *mods_romfs_protected(const char *path) {
-    if(!strcmp(path,"System/HeapSize/Product.Nin_NX_NVN.HeapDef.byml.zs"))return "native output/scene HeapDef";
-    if(!strcmp(path,"Pack/Bootup.Nin_NX_NVN.pack.zs"))return "native DRS Bootup";
-    if(!strcmp(path,"UI/LayoutArchive/Common.Product.140.Nin_NX_NVN.blarc.zs"))return "native UI layout";
-    if(!strcmp(path,"Event/EventFlow/DmF_SY_GameOver.bfevfl.zs"))return "native game-over flow";
+enum { MOD_ROMFS_HEAP=1, MOD_ROMFS_DRS=2, MOD_ROMFS_UI=4, MOD_ROMFS_GAMEOVER=8 };
+typedef struct { const char *path,*owner,*setting; unsigned flag; } ModRomfsBuiltin;
+static inline const ModRomfsBuiltin *mods_romfs_builtin(const char *path) {
+    static const ModRomfsBuiltin builtins[] = {
+        {"System/HeapSize/Product.Nin_NX_NVN.HeapDef.byml.zs","native output/scene HeapDef","Output resolution (TOTK_OUTPUT_RES), render resolution (TOTK_RENDER_RES), or TOTK_ROMFS_PATCHES",MOD_ROMFS_HEAP},
+        {"Pack/Bootup.Nin_NX_NVN.pack.zs","native DRS Bootup","Dynamic resolution (TOTK_DRS_MIN), or TOTK_ROMFS_PATCHES",MOD_ROMFS_DRS},
+        {"UI/LayoutArchive/Common.Product.140.Nin_NX_NVN.blarc.zs","native UI layout","Built-in UI overlay (TOTK_ROMFS_PATCHES; ultrawide TOTK_ASPECT / TOTK_OUTPUT_RES)",MOD_ROMFS_UI},
+        {"Event/EventFlow/DmF_SY_GameOver.bfevfl.zs","native game-over flow","Built-in game-over overlay (TOTK_ROMFS_PATCHES)",MOD_ROMFS_GAMEOVER}
+    };
+    for(size_t i=0;i<sizeof builtins/sizeof *builtins;i++)if(!strcmp(path,builtins[i].path))return &builtins[i];
     return NULL;
+}
+static inline int mods_romfs_conflict(const char *path,unsigned active,const char *mod,ModError *e) {
+    const ModRomfsBuiltin *b=mods_romfs_builtin(path);
+    if(!b||!(b->flag&active))return 0;
+    *e=(ModError){.code="romfs_builtin",.mod_id=mod,.file=path,.owner=b->owner,.message=b->setting};
+    return 1;
 }
 static inline const char *mods_romfs_row(char *line,ModRomfsRow *row) {
     size_t len=strlen(line);if(!len||line[len-1]!='\n')return "manifest line is truncated or too long";
@@ -33,8 +44,6 @@ static inline size_t mods_choice_lower(const ModFileChoice *v,size_t n,const cha
 static inline const char *mods_choices_sort(ModFileChoice *v,size_t n,ModError *e) {
     qsort(v,n,sizeof *v,mods_choice_order);
     for(size_t i=0;i<n;i++) {
-        const char *owner=mods_romfs_protected(v[i].path);
-        if(owner){*e=(ModError){.code="romfs_builtin",.mod_id=v[i].owner,.file=v[i].path,.owner=owner,.message="game file is reserved by a native built-in (also when disabled)"};return e->message;}
         if(i&&!strcmp(v[i].path,v[i-1].path)&&v[i].root==v[i-1].root){*e=(ModError){.code="romfs_duplicate",.mod_id=v[i].owner,.file=v[i].path,.owner=v[i-1].owner,.message="duplicate path in one root"};return e->message;}
         char parent[4096];strcpy(parent,v[i].path);
         for(char *p=parent;(p=strchr(p,'/'))!=NULL;p++) {

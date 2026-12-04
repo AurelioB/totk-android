@@ -194,7 +194,8 @@ final class ModScreens {
     private void master(LinearLayout body, ModStore.Mod mod, Runnable action) {
         Widgets.Row toggleRow = row(body, "mod:enable:" + mod.id, Strings.MODS_ENABLE + mod.name(), mod.enabled() ? Strings.MODS_ON : Strings.MODS_OFF, action);
         Widgets.Toggle toggle = new Widgets.Toggle(activity); toggle.set(mod.enabled()); toggle.setFocusable(false); toggle.setClickable(false);
-        toggle.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO); toggleRow.value(toggle);
+        toggle.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout value = Widgets.row(activity); value.addView(toggle, Widgets.size(58, 30)); toggleRow.value(value);
         toggleRow.setContentDescription(Strings.MODS_ENABLE + mod.name() + ", " + (mod.enabled() ? Strings.MODS_ON : Strings.MODS_OFF));
         checkable(toggleRow, mod.enabled(), "android.widget.Switch"); guarded(toggleRow, action);
     }
@@ -248,6 +249,7 @@ final class ModScreens {
         ModPackage pack = ModManager.preview; if (pack == null) { message(); text(body, Strings.MODS_EMPTY, Theme.TEXT3); return; }
         text(body, pack.session.source + " · " + Strings.bytes(pack.session.bytes) + " · " + pack.session.files.size() + " files\n" + pack.session.ignored + Strings.MODS_IGNORED, Theme.TEXT2);
         if (!ModManager.ok && !ModManager.message.isEmpty()) text(body, ModManager.message, Theme.WARN);
+        if (!ModManager.diagnostics.isEmpty()) diagnostics(body, ModManager.diagnostics);
         if (pack.ambiguous) {
             text(body, Strings.MODS_AMBIGUOUS, Theme.AMBER);
             row(body, "mods:collection", Strings.MODS_COLLECTION, Strings.MODS_COLLECTION_HINT, () -> { pack.ambiguous = false; host.refresh(); });
@@ -286,9 +288,16 @@ final class ModScreens {
         row(body, "mods:discard", Strings.CANCEL, Strings.MODS_CANCEL_HINT, () -> work(() -> ModManager.discard(activity)));
     }
     private void name(LinearLayout body, ModStore.Mod mod) {
-        EditText edit = new EditText(activity); edit.setSingleLine(true); edit.setText(mod.name()); edit.setTextColor(Theme.TEXT); edit.setTextSize(22); edit.setHint(Strings.MODS_NAME); edit.setContentDescription(Strings.MODS_NAME); edit.setTag("mod:name:" + mod.id);
+        EditText edit = editor(mod.name(), Strings.MODS_NAME); edit.setTag("mod:name:" + mod.id);
         edit.addTextChangedListener(new android.text.TextWatcher() { public void beforeTextChanged(CharSequence s, int start, int count, int after) { } public void onTextChanged(CharSequence s, int start, int before, int count) { mod.data.put("name", s.toString()); } public void afterTextChanged(android.text.Editable value) { } });
         body.addView(edit, Widgets.rowParams(90, 10));
+    }
+    private EditText editor(String value, String hint) {
+        EditText edit = new EditText(activity); edit.setSingleLine(true); edit.setText(value);
+        edit.setTextColor(Theme.TEXT); edit.setHintTextColor(Theme.TEXT2); edit.setBackgroundColor(Theme.SLATE);
+        edit.setTypeface(Theme.regular); edit.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, Theme.f(22));
+        edit.setPadding(Theme.u(16), Theme.u(10), Theme.u(16), Theme.u(10));
+        edit.setHint(hint); edit.setContentDescription(hint); return edit;
     }
     private String progress() { return ModManager.phase + "\n" + Strings.bytes(ModManager.bytes) + " · " + ModManager.files + " files\n" + ModManager.detail + "\n" + Strings.MODS_CANCEL_HINT; }
     private void editOptions(ModStore.Mod mod) { try { clearDraft(); draft = mod.copy(); originalDraft = ModFiles.json(draft.data); scheduleDraft(); host.page(Page.OPTIONS); } catch (IOException invalid) { host.message(invalid.getMessage()); } }
@@ -394,18 +403,33 @@ final class ModScreens {
         if (editing()) { text(body, Strings.MODS_DRAFT_CONFLICTS, Theme.TEXT2); if (draftChecking) text(body, Strings.CHECKING, Theme.TEXT3); row(body, "mods:draft:return", Strings.MODS_KEEP_EDITING, Strings.MODS_UNSAVED_HINT, this::resumeDraft); }
         else if (ModManager.busy) text(body, Strings.CHECKING, Theme.TEXT3);
         Map<String, Object> result = editing() ? draftDiagnostics : ModManager.diagnostics;
-        for (String kind : Arrays.asList("errors", "warnings")) {
-            Object list = result.get(kind); if (!(list instanceof List)) continue;
-            for (Object value : ModFiles.list(list)) { Map<String, Object> issue = ModFiles.object(value); String id = String.valueOf(issue.get("modId")); ModStore.Mod owner = find(id); String label = (kind.equals("errors") ? Strings.MODS_BLOCKING : Strings.MODS_WARNING) + issue.get("message"); String hint = issue.get("file") + " · " + issue.get("owner") + " · main+" + issue.get("offset") + "/" + issue.get("length");
-                if (owner == null) text(body, label + "\n" + hint, kind.equals("errors") ? Theme.WARN : Theme.AMBER); else row(body, "conflict:" + id + ":" + issue.get("file"), label, hint, () -> { selected = owner.id; host.page(Page.DETAIL); }); }
-        }
-        Object winners = result.get("romfsWinners"); if (winners instanceof List) for (Object value : ModFiles.list(winners)) { Map<String, Object> winner = ModFiles.object(value); text(body, winner.get("path") + "\n" + winner.get("winner") + Strings.MODS_WINS + winner.get("shadowed"), Theme.AMBER); }
+        diagnostics(body, result);
         text(body, Strings.MODS_CONFLICT_LIMIT, Theme.TEXT3);
-        row(body, "mods:diagnostics", Strings.MODS_COPY_DIAGNOSTICS, Strings.MODS_DIAGNOSTICS_HINT, () -> { ClipboardManager clipboard = activity.getSystemService(ClipboardManager.class); if (clipboard != null) clipboard.setPrimaryClip(ClipData.newPlainText(Strings.MODS, ModFiles.json(result))); host.message(Strings.MODS_COPIED); });
         row(body, "mods:check-again", Strings.MODS_CHECK, Strings.MODS_NEXT, () -> { if (editing()) { scheduleDraft(); host.refresh(); } else showConflicts(); });
     }
+    private void diagnostics(LinearLayout body, Map<String, Object> result) throws IOException {
+        List<ModStore.Mod> owners = new ArrayList<>(ModManager.catalog);
+        if (ModManager.preview != null) for (ModPackage.Candidate c : ModManager.preview.candidates) owners.add(0, c.mod);
+        for (String kind : Arrays.asList("errors", "warnings")) {
+            Object list = result.get(kind); if (!(list instanceof List)) continue;
+            for (Object value : ModFiles.list(list)) {
+                Map<String, Object> issue = ModFiles.object(value); String id = String.valueOf(issue.get("modId")); ModStore.Mod owner = find(id);
+                String label = (kind.equals("errors") ? Strings.MODS_BLOCKING : Strings.MODS_WARNING) + " — " + ModStore.diagnostic(issue, owners);
+                if (owner == null) text(body, label, kind.equals("errors") ? Theme.WARN : Theme.AMBER);
+                else row(body, "conflict:" + id + ":" + issue.get("file"), label, "", () -> { selected = owner.id; host.page(Page.DETAIL); });
+            }
+        }
+        Object winners = result.get("romfsWinners");
+        if (winners instanceof List) for (Object value : ModFiles.list(winners)) {
+            Map<String, Object> winner = ModFiles.object(value); List<Object> shadowed = ModFiles.list(winner.get("shadowed")); if (shadowed.isEmpty()) continue;
+            String name = ownerName(String.valueOf(winner.get("winner")), owners); List<String> names = new ArrayList<>(); for (Object id : shadowed) names.add(ownerName(String.valueOf(id), owners));
+            text(body, winner.get("path") + "\n" + name + Strings.MODS_WINS + String.join(", ", names), Theme.AMBER);
+        }
+        row(body, "mods:diagnostics", Strings.MODS_COPY_DIAGNOSTICS, Strings.MODS_DIAGNOSTICS_HINT, () -> { ClipboardManager clipboard = activity.getSystemService(ClipboardManager.class); if (clipboard != null) clipboard.setPrimaryClip(ClipData.newPlainText(Strings.MODS, ModFiles.json(result))); host.message(Strings.MODS_COPIED); });
+    }
+    private static String ownerName(String id, List<ModStore.Mod> owners) { for (ModStore.Mod mod : owners) if (mod.id.equals(id)) return mod.name(); return id; }
     private void files(LinearLayout body) {
-        EditText query = new EditText(activity); query.setSingleLine(true); query.setText(filter); query.setHint(Strings.MODS_SEARCH); query.setContentDescription(Strings.MODS_SEARCH); query.setTextColor(Theme.TEXT); body.addView(query, Widgets.rowParams(80, 10));
+        EditText query = editor(filter, Strings.MODS_SEARCH); body.addView(query, Widgets.rowParams(80, 10));
         row(body, "mods:search", Strings.MODS_SEARCH, Strings.MODS_FILES_HINT, () -> { filter = query.getText().toString(); fileOffset = 0; loadFiles(); });
         if (fileLoading) text(body, Strings.CHECKING, Theme.TEXT3);
         for (String line : fileRows) text(body, line, Theme.TEXT2);

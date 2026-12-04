@@ -67,6 +67,7 @@ final class ModManager {
     }
     static void importSource(Context owner, Uri source, boolean tree) {
         if (pending()) return;
+        diagnostics = Collections.emptyMap();
         Context context = owner.getApplicationContext();
         run(context, "Reading mod source", true, source, (store, token, progress) -> {
             store.recover();
@@ -102,11 +103,18 @@ final class ModManager {
             checkPreview(store); pack.reviewed = true;
             if (filesOnly) for (ModPackage.Candidate c : pack.candidates) c.mod.data.put("chosenPatches", new ArrayList<>());
             diagnostics = pack.preflight(token, progress);
-            if (!Boolean.TRUE.equals(diagnostics.get("ok"))) throw new ModFiles.Invalid("preflight", ModFiles.json(diagnostics));
+            if (!Boolean.TRUE.equals(diagnostics.get("ok"))) {
+                List<ModStore.Mod> owners = new ArrayList<>(catalog); for (ModPackage.Candidate c : pack.candidates) owners.add(0, c.mod);
+                throw new ModFiles.Invalid("preflight", ModStore.diagnosticsSummary(diagnostics, owners));
+            }
             pack.install(token, progress, filesOnly, () -> {
                 checkPreview(store); GameLock.Result state = InstallState.gameState(context);
                 if (SetupService.status.running || !state.free()) throw new IOException("The game slot changed before installation: " + state.reason);
             }); focusedId = pack.candidates.get(0).mod.id;
+            if (!ModFiles.list(diagnostics.getOrDefault("warnings", Collections.emptyList())).isEmpty()) {
+                List<ModStore.Mod> owners = new ArrayList<>(catalog); for (ModPackage.Candidate c : pack.candidates) owners.add(0, c.mod);
+                completion = ModStore.diagnosticsSummary(diagnostics, owners);
+            }
             pack.close(); preview = null; catalog = store.load();
         });
     }

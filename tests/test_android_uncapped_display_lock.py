@@ -133,8 +133,7 @@ int main(void) {
         start = source.index('static uint64_t uncapped_producer_period(')
         adapter = source[start:source.index('\n#endif', start)]
         frontend = (ROOT / 'games/totk/runtime/frontend_android.c').read_text()
-        parser = frontend[frontend.index('static const char *const settings_keys[] = {'):
-                          frontend.index('/* settings.env\'s TOTK_DATA_DIR')]
+        parser = '\n#include "' + str(ROOT / 'games/totk/runtime/android_launch_env.h') + '"\n'
         parser += frontend[frontend.index('/* NAME=value per line;'):
                            frontend.index('static void env_file(')]
         probe = r'''

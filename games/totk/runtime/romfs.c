@@ -9,6 +9,7 @@
 #include "totk_drs.h"
 #include "mod_runtime.h"
 #include "mod_romfs.h"
+#include "mod_romfs_settings.h"
 #if !defined(__APPLE__)
 #define st_mtimespec st_mtim   /* Linux spells the nanosecond modification time st_mtim */
 #endif
@@ -199,6 +200,7 @@ static void sha_range(int fd,uint64_t offset,uint64_t size,const char *expected,
 static uint64_t lower(const char *name);
 static const ModPlanItem *overlay_managed;
 static size_t overlay_priority,managed_inventory;
+static unsigned managed_builtins;
 static int path_ok(const char *p);
 /* Adapted from upstream PR #54. Reuse a full overlay verification only while
    its manifest entries, opened files, base image parts and index still match. */
@@ -233,8 +235,8 @@ static uint64_t overlay_walk(FILE *m,const char *dir,enum OverlayPass pass,host_
    if(why){ModError error;mods_error(&error,"manifest_syntax",overlay_managed,why);runtime_mods_fail(&error);}
    strcpy(name,row.path);strcpy(sha,row.sha);strcpy(orig,row.original);size=row.size;
    need(++rows<=MOD_PLAN_FILES,"[mods] aggregate RomFS inventory exceeds 200000 files");
-   const char *owner=mods_romfs_protected(name);
-   if(owner){ModError error;mods_error(&error,"romfs_builtin",overlay_managed,"selected game file is owned by a native built-in (also when disabled)");error.file=name;error.owner=owner;runtime_mods_fail(&error);}
+   ModError conflict;
+   if(mods_romfs_conflict(name,managed_builtins,overlay_managed->id,&conflict))runtime_mods_fail(&conflict);
    char parent[4096];strcpy(parent,name);
    for(char *s=parent;(s=strchr(s,'/'))!=NULL;s++){*s=0;uint64_t k=lower(parent);int conflict=k<file_count&&!strcmp(entry_name(entry(k)),parent);*s='/';need(!conflict,"[mods] RomFS parent is an original file");}
    size_t nn=strlen(name);if(nn+1<sizeof parent){memcpy(parent,name,nn);strcpy(parent+nn,"/");uint64_t k=lower(parent);need(!(k<file_count&&!strncmp(entry_name(entry(k)),parent,nn+1)),"[mods] RomFS file replaces an original directory");}
@@ -412,6 +414,7 @@ static void overlay_init(const char *romfs_dir) {
   overlay_load(d,1);}
  ModPlan *plan=runtime_mods_plan();
  if(!plan->vanilla&&plan->managed){
+  managed_builtins=mods_romfs_active(".",mods_process_env,NULL);
   for(size_t k=0;k<plan->count;k++)if(!plan->items[k].patch){
    overlay_managed=&plan->items[k];overlay_priority=k;
    /* Proof keys use the stable plan-relative root, not descriptor numbering. */

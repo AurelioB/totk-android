@@ -35,6 +35,7 @@ class AndroidNativeUiPolicy(unittest.TestCase):
 #include <stdio.h>
 #include <string.h>
 #include "vk_present_policy.h"
+#include "android_launch_env.h"
 static int handheld;
 static int runtime_handheld_mode(void) { return handheld; }
 ''' + policy + '''
@@ -80,7 +81,7 @@ int main(int argc,char **argv) {
         flags = [flag for name in ('CPPFLAGS', 'CFLAGS', 'LDFLAGS')
                  for flag in shlex.split(os.environ.get(name, ''))]
         result = subprocess.run([*compiler, '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror',
-                                 *flags, '-I', str(ROOT / 'games/totk/android/gfx'),
+                                 *flags, '-I', str(ROOT / 'games/totk/android/gfx'), '-I', str(ROOT / 'games/totk/runtime'),
                                  str(probe), '-o', str(cls.probe)], capture_output=True, text=True)
         if result.returncode:
             raise AssertionError(result.stdout + result.stderr)

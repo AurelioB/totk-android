@@ -110,11 +110,14 @@ then **Save**. An option of a lower mod never outranks a higher mod.
   of its intended behavior. Use one externally merged full-file export when resource merging is needed.
 - **Code writes overlap:** launch is blocked, even for identical bytes or two patches in the same mod.
   Reordering cannot fix this; deselect one conflicting patch/mod.
-- **Protected built-in files or file/directory collisions:** launch is blocked with the path and owner.
-  Do not remove safety checks or force a partial launch. Review the named mod and relevant Settings.
+- **Active built-in game files or file/directory collisions:** launch is blocked with the path,
+  owner and conflicting setting. Inactive built-ins do not block game-file mods; their conflict
+  notes explain which setting or built-in overlay would block a later launch.
 
 Draft choices/order can show conflicts before saving. Save or explicitly discard a draft before Play.
-Every start checks the selected content again; failed validation does not start an older selection.
+Every new start checks the selected content and effective launch settings again; failed validation
+does not start an older selection. Start/Play with a game already alive returns to that session
+without preparing or changing its mod plan.
 The native conflict view is bounded, so a short list is not proof that all other files are compatible.
 
 ## Code patches and built-in features
@@ -136,9 +139,18 @@ controls instead:
 | FXAA | **Graphics → Picture → Anti-aliasing → Game (FXAA)**, **SMAA** or **Off**. |
 | Camera/aspect patches | The port reserves its own camera/aspect implementation. There is no separate aspect-ratio selector in Settings; **Native HUD** and **Upscaler** are not replacements for an aspect-ratio mod. |
 
-Built-in code ranges remain reserved **even when their setting is off**. Turning off a setting does
-not make an overlapping mod safe. Protected built-in game-file paths are reserved too;
-follow the specific owner/path in the diagnostic rather than assuming a setting bypasses it.
+Built-in **code ranges** remain reserved **even when their setting is off**. Turning off a setting
+does not make an overlapping code patch safe.
+
+RomFS game-file ownership instead follows the launch being planned. HeapDef is protected when a
+larger output or render resolution needs expanded heaps; Bootup is protected when dynamic
+resolution (`TOTK_DRS_MIN`) is enabled. The UI layout and game-over flow are protected only if
+the selected built-in overlays actually contain those files. Standard Android installs do not
+activate the optional UI/game-over overlays. A UI overlay can include the capture fix as well as
+ultrawide layouts, so its actual contents, not just the aspect setting, determine ownership.
+The menu settings, developer `totk.env` overrides and Android defaults are considered together.
+Enabling a conflicting setting later blocks Play and names the mod; disabling a user mod does
+not disable the built-in. **Copy diagnostics** retains the raw details for troubleshooting.
 
 ### One-time preparation on existing installs
 
