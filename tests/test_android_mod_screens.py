@@ -200,6 +200,30 @@ public class ModScreensProbe {
    }else if(args[0].equals("conflicts")){
     ModManager.diagnostics=ModFiles.map("errors",List.of(ModFiles.map("modId",mod.id,"file","patch.ips","owner","native FPS","offset",256L,"length",4L,"message","reserved")),"warnings",List.of(),"romfsWinners",List.of());h.page=ModScreens.Page.CONFLICTS;
     click(screen,h,"conflict:"+mod.id+":patch.ips");require(h.page==ModScreens.Page.DETAIL,"conflict did not jump to owner");
+   }else if(args[0].equals("hex-offsets")){
+    Map<String,Object> issue=ModFiles.map("code","patch_safety","modId",mod.id,"file","base/exefs/readable.ips","owner","native FPS","offset",0x2DAA54L,"length",4L,"message","native code reservation");
+    ModManager.catalog=List.of(mod,second);ModManager.diagnostics=ModFiles.map("ok",false,"errors",List.of(issue),"warnings",List.of());
+    h.page=ModScreens.Page.CONFLICTS;String visible=String.join("\n",texts(draw(screen,h)));
+    require(visible.contains("main+0x2DAA54 / 4 bytes")&&!visible.contains("2992724"),"conflict offset is not hexadecimal");
+    String refusal=ModStore.diagnosticsSummary(ModManager.diagnostics,ModManager.catalog);
+    require(refusal.contains("main+0x2DAA54 / 4 bytes")&&!refusal.contains("2992724"),"Play/import refusal still uses decimal offsets");
+    click(screen,h,"mods:diagnostics");require(h.activity.clipboard.primary.text.contains("\"offset\":2992724"),"raw copied diagnostic was reformatted");
+    mod.patches().add(ModFiles.map("path","base/exefs/readable.ips","sha256","0".repeat(64),"bytes",4L,"records",3L,"format","ips32","buildId","a".repeat(64),"matchesGame",true,"errors",List.of(issue),"intervals",List.of(List.of(0x2DAA54L,4L),List.of(0L,8L),List.of(0x123456789L,16L)),"defaultSelected",false));
+    mod.data.put("sizeBytes",mod.bytes()+4L);mod.data.put("fileCount",ModFiles.number(mod.data,"fileCount")+1L);ModFiles.list(mod.data.get("kind")).add("patches");ModStore.validate(mod,true);
+    click(screen,h,"conflict:"+mod.id+":base/exefs/readable.ips");click(screen,h,"mod:patches:"+mod.id);visible=String.join("\n",texts(draw(screen,h)));
+    require(visible.contains("main+0x2DAA54 / 4 bytes")&&visible.contains("main+0x0 / 8 bytes")&&visible.contains("main+0x123456789 / 16 bytes"),"patch errors/ranges lost hexadecimal or wide offsets");
+    require(!visible.contains("2992724")&&!visible.contains("\"offset\""),"patch view still exposes decimal/raw diagnostic locations");
+   }else if(args[0].equals("source-fields")){
+    java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("UTC"));
+    mod.data.put("source",ModFiles.map("name","Xbox UI v1.4.3.zip","url",null,"sha256",null));mod.data.put("importedAt","2026-12-03T17:21:00Z");mod.data.put("version",null);ModManager.catalog=List.of(mod,second);
+    click(screen,h,"mod:"+mod.id);String visible=String.join("\n",texts(draw(screen,h)));
+    require(visible.contains(Strings.MODS_SOURCE+"Xbox UI v1.4.3.zip")&&visible.contains(Strings.MODS_IMPORTED+"3 Dec 2026, 17:21"),"Details lost readable source/imported date");
+    require(!visible.contains("null")&&!visible.contains("\"name\"")&&!visible.contains("\"sha256\"")&&!visible.contains(Strings.MODS_VERSION),"Details rendered source JSON or unknown version");
+    mod.data.put("source",ModFiles.map("name","Controller Icons","url",null,"sha256",null));mod.data.put("version","1.4.3");
+    visible=String.join("\n",texts(draw(screen,h)));
+    require(visible.contains(Strings.MODS_SOURCE+"Controller Icons")&&visible.contains(Strings.MODS_VERSION+"1.4.3"),"Details omitted known folder/version fields");
+    mod.data.put("version","");visible=String.join("\n",texts(draw(screen,h)));
+    require(!visible.contains(Strings.MODS_VERSION),"Details displayed an empty version");
    }else{
     click(screen,h,"mod:"+mod.id);click(screen,h,"mod:options:"+mod.id);draw(screen,h);
     if(args[0].equals("required")){
@@ -241,8 +265,11 @@ class ModScreenTests(unittest.TestCase):
         cls.temp = tempfile.TemporaryDirectory(prefix='mod-screens-')
         cls.addClassCleanup(cls.temp.cleanup)
         cls.work = Path(cls.temp.name)
-        symbols = sorted(set(re.findall(r'Strings\.([A-Z][A-Z_]+)', (JAVA / 'ModScreens.java').read_text())))
-        strings = 'package com.aure.totk.setup; class Strings {' + ''.join(f'static final String {s}="{s}";' for s in symbols) + 'static String bytes(long n){return "bytes="+n;}}'
+        symbols = sorted(set(re.findall(r'Strings\.([A-Z][A-Z_]+)', (JAVA / 'ModScreens.java').read_text())) | {'NEVER'})
+        source = (JAVA / 'Strings.java').read_text()
+        start = source.index('    static String date(long millis) {')
+        date = source[start:source.index('\n    }', start) + 6]
+        strings = 'package com.aure.totk.setup; import java.util.Locale; class Strings {' + ''.join(f'static final String {s}="{s}";' for s in symbols) + 'static String bytes(long n){return "bytes="+n;}' + date + '}'
         files = []
         for name, source in {**STUBS, 'Strings.java': strings, 'ModStoreProbe.java': STORE_PROBE, 'ModScreensProbe.java': PROBE}.items():
             p = cls.work / name; p.parent.mkdir(parents=True, exist_ok=True); p.write_text(source); files.append(p)
@@ -252,7 +279,7 @@ class ModScreenTests(unittest.TestCase):
                        check=True, text=True, timeout=30)
 
     def test_controller_drafts_actions_and_accessibility(self):
-        for mode in ('order', 'order-cancel', 'order-draft', 'list-controls', 'list-toggles', 'conflicts', 'conflict-owners', 'scroll-clipping', 'draft-conflicts', 'files-search', 'files-mod', 'bounded', 'candidate-pages', 'preview-diagnostics', 'detail-toggle', 'cleanup-row', 'required', 'gate', 'cancel', 'defaults', 'back', 'discard-play', 'save-play'):
+        for mode in ('order', 'order-cancel', 'order-draft', 'list-controls', 'list-toggles', 'conflicts', 'conflict-owners', 'hex-offsets', 'source-fields', 'scroll-clipping', 'draft-conflicts', 'files-search', 'files-mod', 'bounded', 'candidate-pages', 'preview-diagnostics', 'detail-toggle', 'cleanup-row', 'required', 'gate', 'cancel', 'defaults', 'back', 'discard-play', 'save-play'):
             with self.subTest(mode=mode):
                 p = subprocess.run(['java', *JAVA_FLAGS, '-cp', str(self.classes), 'com.aure.totk.setup.ModScreensProbe', mode,
                                     tempfile.mkdtemp(dir=self.work)], capture_output=True, text=True, timeout=15)

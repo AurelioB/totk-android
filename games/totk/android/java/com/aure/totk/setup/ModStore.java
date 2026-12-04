@@ -273,6 +273,9 @@ final class ModStore {
         Object source = issue.get("source");
         return String.valueOf(source == null || source.toString().isEmpty() ? issue.getOrDefault("modId", "") : source);
     }
+    static String codeRange(long offset, long length) {
+        return "main+0x" + Long.toHexString(offset).toUpperCase(Locale.ROOT) + " / " + length + " bytes";
+    }
     static String diagnostic(Map<String, Object> issue, List<Mod> mods) throws IOException {
         String name = ownerLabel(diagnosticSource(issue), mods);
         StringBuilder text = new StringBuilder();
@@ -282,7 +285,7 @@ final class ModStore {
         if (file != null && !file.toString().isEmpty()) text.append("\n").append(diagnosticFile(file.toString(), mods));
         if (owner != null && !owner.toString().isEmpty()) text.append("\n").append(ownerLabel(owner.toString(), mods));
         Object length = issue.get("length");
-        if (length instanceof Number && ((Number) length).longValue() > 0) text.append("\nmain+").append(issue.get("offset")).append(" / ").append(length).append(" bytes");
+        if (length instanceof Number && ((Number) length).longValue() > 0) text.append("\n").append(codeRange(ModFiles.number(issue, "offset"), ((Number) length).longValue()));
         return text.toString();
     }
     static String diagnosticsSummary(Map<String, Object> result, List<Mod> mods) throws IOException {

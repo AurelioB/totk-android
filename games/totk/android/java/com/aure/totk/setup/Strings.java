@@ -37,7 +37,8 @@ final class Strings {
     static final String MODS_REVIEWED = "I reviewed the selected options, compatibility and warnings";
     static final String MODS_REVIEW_REQUIRED = "Review the warnings first. Required unsupported content needs the explicit Import game files only choice.";
     static final String MODS_INSTALL = "Install", MODS_INSTALL_HINT = "Validate the complete selected code set, then commit these mods together";
-    static final String MODS_INSTALLED = "Installed: ", MODS_EFFECTIVE = "Selected payload: ", MODS_IMPORTED = "Imported: ", MODS_SOURCE = "Source: ";
+    static final String MODS_INSTALLED = "Installed: ", MODS_EFFECTIVE = "Selected payload: ", MODS_IMPORTED = "Imported: ", MODS_SOURCE = "Source: ", MODS_VERSION = "Version: ";
+    static final String MODS_INTERVALS = "Code ranges:";
     static final String MODS_REMOVED = "This mod was removed.";
     static final String MODS_DELETE = "Delete mod — ", MODS_DELETE_ACTION = "Delete this mod";
     static final String MODS_DELETE_HINT = "Removed from activation first; physical cleanup runs in the background";

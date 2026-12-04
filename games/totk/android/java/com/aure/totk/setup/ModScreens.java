@@ -215,7 +215,7 @@ final class ModScreens {
         if (editing()) row(body, "mods:draft:return", Strings.MODS_KEEP_EDITING, Strings.MODS_UNSAVED_HINT, this::resumeDraft);
         if (!mod.error.isEmpty()) text(body, mod.error, Theme.WARN);
         else {
-            text(body, Strings.MODS_IMPORTED + mod.data.get("importedAt") + "\n" + Strings.MODS_SOURCE + ModFiles.json(mod.data.get("source")) + (mod.data.get("version") == null ? "" : "\nVersion: " + mod.data.get("version")), Theme.TEXT2);
+            provenance(body, mod);
             long[] effective = effective(mod); text(body, Strings.MODS_INSTALLED + Strings.bytes(mod.bytes()) + " · " + mod.data.get("fileCount") + " files\n" + Strings.MODS_EFFECTIVE + Strings.bytes(effective[0]) + " · " + effective[1] + " files", Theme.TEXT2);
             if (!editing()) master(body, mod, () -> toggle(mod));
             row(body, "mod:options:" + mod.id, Strings.MODS_OPTIONS, optionSummary(mod), () -> { if (editing()) resumeDraft(); else editOptions(mod); });
@@ -230,6 +230,19 @@ final class ModScreens {
                 new Object[]{"mods:delete:confirm", Strings.MODS_DELETE_ACTION, Strings.MODS_DELETE_HINT, true, (Runnable) () -> work(() -> ModManager.delete(activity, mod))});
         Widgets.Row delete = row(body, "mod:delete:" + mod.id, Strings.MODS_DELETE + mod.name(), Strings.bytes(mod.bytes()) + " · " + Strings.MODS_NO_SAVES, confirm);
         delete.labelColor(Theme.WARN); guarded(delete, confirm);
+    }
+    private void provenance(LinearLayout body, ModStore.Mod mod) throws IOException {
+        StringBuilder value = new StringBuilder();
+        field(value, Strings.MODS_SOURCE, ModFiles.object(mod.data.get("source")).get("name"));
+        long imported = SaveManager.parseTime(ModFiles.string(mod.data, "importedAt"));
+        if (imported > 0) field(value, Strings.MODS_IMPORTED, Strings.date(imported));
+        field(value, Strings.MODS_VERSION, mod.data.get("version"));
+        if (value.length() > 0) text(body, value.toString(), Theme.TEXT2);
+    }
+    private static void field(StringBuilder out, String label, Object value) {
+        if (!(value instanceof String) || ((String) value).isBlank()) return;
+        if (out.length() > 0) out.append('\n');
+        out.append(label).append(value);
     }
     static long[] effective(ModStore.Mod mod) throws IOException {
         Set<String> chosen = new HashSet<>(mod.roots()); long bytes = 0, files = 0;
@@ -386,16 +399,28 @@ final class ModScreens {
     private void patchControls(LinearLayout body, ModStore.Mod mod, boolean editable) throws IOException {
         List<Object> chosen = ModFiles.list(mod.data.get("chosenPatches"));
         List<Object> patches = mod.patches(); int start = page(body, "patches:" + mod.id, patches.size(), 32);
+        List<ModStore.Mod> owner = Collections.singletonList(mod);
         for (int i = start; i < Math.min(start + 32, patches.size()); i++) { Object p = patches.get(i);
             Map<String, Object> patch = ModFiles.object(p); String path = (String) patch.get("path"); boolean compatible = Boolean.TRUE.equals(patch.get("matchesGame")) && ModFiles.list(patch.get("errors")).isEmpty();
             String label = path + " · " + (compatible ? chosen.contains(path) ? Strings.MODS_SELECTED_STATE : Strings.MODS_NOT_SELECTED : Strings.MODS_OTHER_BUILD);
-            String hint = patch.get("format") + " · main · " + patch.get("buildId") + "\n" + patch.get("records") + " records" + (ModFiles.list(patch.get("errors")).isEmpty() ? "" : "\n" + ModFiles.json(patch.get("errors")));
+            StringBuilder hint = new StringBuilder().append(patch.get("format")).append(" · main · ").append(patch.get("buildId")).append("\n").append(patch.get("records")).append(" records");
+            for (Object error : ModFiles.list(patch.get("errors"))) hint.append('\n').append(ModStore.diagnostic(ModFiles.object(error), owner));
             if (editable && compatible) {
-                Widgets.Row row = row(body, "patch:" + mod.id + ":" + path, label, hint, () -> togglePatch(mod, path));
+                Widgets.Row row = row(body, "patch:" + mod.id + ":" + path, label, hint.toString(), () -> togglePatch(mod, path));
                 checkable(row, chosen.contains(path), "android.widget.CheckBox");
             }
             else text(body, label + "\n" + hint, compatible ? Theme.TEXT2 : Theme.AMBER);
-            if (!editable) text(body, "main intervals: " + ModFiles.json(patch.get("intervals")), Theme.TEXT3);
+            if (!editable) {
+                List<Object> intervals = ModFiles.list(patch.get("intervals"));
+                int first = page(body, "intervals:" + mod.id + ":" + path, intervals.size(), 32);
+                StringBuilder ranges = new StringBuilder();
+                for (int j = first; j < Math.min(first + 32, intervals.size()); j++) {
+                    List<Object> interval = ModFiles.list(intervals.get(j));
+                    if (ranges.length() > 0) ranges.append('\n');
+                    ranges.append(ModStore.codeRange(((Number) interval.get(0)).longValue(), ((Number) interval.get(1)).longValue()));
+                }
+                if (ranges.length() > 0) text(body, Strings.MODS_INTERVALS + "\n" + ranges, Theme.TEXT3);
+            }
         }
         if (mod.patches().isEmpty()) text(body, Strings.MODS_NO_PATCHES, Theme.TEXT3);
     }
