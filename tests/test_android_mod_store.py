@@ -68,7 +68,7 @@ public class ModStoreProbe {
    if(symbolic)Files.createSymbolicLink(target.toPath(),outside.toPath());else Files.createLink(target.toPath(),outside.toPath());
  }
  static void traps(File target, File outside, boolean symbolic) throws IOException {
-   for(String name:List.of(target.getName()+".tmp","."+target.getName()+".tmp","."+target.getName()+".tmp-planted",target.getName()+".tmp-00000000-0000-0000-0000-000000000000"))
+   for(String name:List.of(target.getName()+".tmp","."+target.getName()+".tmp","."+target.getName()+".tmp-planted",target.getName()+".tmp-00000000-0000-0000-0000-000000000000",ModFiles.TEMP_PREFIX+"00000000-0000-0000-0000-000000000000"))
      trap(new File(target.getParentFile(),name),outside,symbolic);
  }
  static ModStore.Mod adopt(ModStore store, File source, File inbox) throws Exception {
@@ -78,6 +78,31 @@ public class ModStoreProbe {
  public static void main(String[] args) throws Exception {
    File game=new File(args[1]); base(game); Api api=new Api(); ModStore store=new ModStore(game,new File(game,"private"),api);
    switch(args[0]) {
+    case "temp-recovery": {
+      File original=source(store),attachment=new File(original,ModFiles.TEMP_PREFIX+"user-attachment");Files.writeString(attachment.toPath(),"keep original attachment");
+      ModStore.Mod installed=adopt(store,original,null);Map<String,String> sourceBefore=snapshot(original);
+      File outside=new File(game,"outside/payload");outside.getParentFile().mkdirs();Files.writeString(outside.toPath(),"outside must not change");
+      File payloadAttachment=new File(store.root,installed.id+"/base/romfs/"+ModFiles.TEMP_PREFIX+"game-file");Files.writeString(payloadAttachment.toPath(),"keep game file");
+      List<File> directories=List.of(store.root.getParentFile(),store.root,new File(store.root,installed.id),new File(store.privateDir,"mods"),store.privateDir);
+      for(File dir:directories){
+        Files.writeString(new File(dir,ModFiles.TEMP_PREFIX+ModFiles.newId()).toPath(),"crash before rename");
+        trap(new File(dir,ModFiles.TEMP_PREFIX+ModFiles.newId()),outside,true);
+        trap(new File(dir,ModFiles.TEMP_PREFIX+ModFiles.newId()),outside,false);
+        trap(new File(dir,ModFiles.TEMP_PREFIX+ModFiles.newId()),outside.getParentFile(),true);
+      }
+      Map<String,String> outsideBefore=snapshot(outside.getParentFile());
+      store.adoptedSources();File historyDir=new File(store.privateDir,"mods");
+      require(Arrays.stream(historyDir.list()).noneMatch(n->n.startsWith(ModFiles.TEMP_PREFIX)),"history load retained crashed temps");
+      require(historyDir.list().length==1&&new File(historyDir,"adopted-sources.json").length()<=ModFiles.JSON_LIMIT,"crashed history copies escaped its one-file bound");
+      store.recover();
+      for(File dir:directories.subList(0,3))require(Arrays.stream(dir.list()).noneMatch(n->n.startsWith(ModFiles.TEMP_PREFIX)),"catalog recovery retained crashed temps in "+dir);
+      ModLaunch.locked(store.privateDir,()->{},()->{
+        require(Arrays.stream(store.privateDir.list()).noneMatch(n->n.startsWith(ModFiles.TEMP_PREFIX)),"launch recovery retained crashed marker temps");return null;
+      });
+      require(snapshot(outside.getParentFile()).equals(outsideBefore),"temp recovery followed a planted symlink/hardlink");
+      require(snapshot(original).equals(sourceBefore)&&Files.readString(payloadAttachment.toPath()).equals("keep game file"),"recovery traversed an original source or game payload");
+      require(store.adoptedSources().size()==1&&ModScan.scan(store,null,new ModFiles.Cancel()).folders.isEmpty(),"temp recovery lost retained history or re-offered unchanged source");break;
+    }
     case "atomic-links": {
       for(boolean symbolic:List.of(true,false)){
         File outside=new File(game,symbolic?"outside-sym":"outside-hard");Files.writeString(outside.toPath(),"outside must not change");
@@ -139,7 +164,10 @@ public class ModStoreProbe {
       File next=new File(inbox,"source-0516"),payload=new File(next,"romfs/file");payload.getParentFile().mkdirs();Files.writeString(payload.toPath(),"x");
       store.delete(adopt(store,next,inbox));records=store.adoptedSources();
       require(records.size()==512&&!records.containsKey(vanished)&&records.containsKey(survivingOldest),"vanished record did not prune before oldest");
-      require(new File(store.privateDir,"mods").list().length==1&&!new File(store.root,".adopted-sources").exists(),"adoption history escaped its single private file");break;
+      File historyDir=new File(store.privateDir,"mods");
+      for(int crash=0;crash<3;crash++)Files.write(new File(historyDir,ModFiles.TEMP_PREFIX+ModFiles.newId()).toPath(),new byte[ModFiles.JSON_LIMIT]);
+      records=store.adoptedSources();
+      require(records.size()==512&&historyDir.list().length==1&&new File(historyDir,"adopted-sources.json").length()<=ModFiles.JSON_LIMIT&&!new File(store.root,".adopted-sources").exists(),"crashed snapshots escaped the bounded single private history file");break;
     }
     case "adopt-migration": {
       for(boolean fail:List.of(false,true)){
@@ -593,6 +621,11 @@ class ModStoreTests(unittest.TestCase):
                 result = subprocess.run(['java', *JAVA_FLAGS, '-cp', str(self.classes), 'com.aure.totk.setup.ModStoreProbe', mode,
                                          tempfile.mkdtemp(dir=self.work)], capture_output=True, text=True, timeout=15)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_crashed_atomic_temporaries_are_reclaimed_without_following_links(self):
+        result = subprocess.run(['java', *JAVA_FLAGS, '-cp', str(self.classes), 'com.aure.totk.setup.ModStoreProbe', 'temp-recovery',
+                                 tempfile.mkdtemp(dir=self.work)], capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_adoption_retention_and_migration(self):
         for mode in ('adopt-bound', 'adopt-migration', 'adopt-upgrade'):

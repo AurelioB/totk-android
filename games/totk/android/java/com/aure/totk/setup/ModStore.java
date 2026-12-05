@@ -129,7 +129,8 @@ final class ModStore {
     /** Oldest first, at most 512 records / 1 MiB. Prune vanished paths before evicting the oldest.
      * Evicted paths are new sources again; installed provenance supplies only an "imported before" note. */
     Map<String, Map<String, Object>> adoptedSources() throws IOException {
-        File file = adoptionFile(); Map<String, Map<String, Object>> states = new LinkedHashMap<>();
+        File file = adoptionFile(); ModFiles.reclaimTemps(file.getParentFile());
+        Map<String, Map<String, Object>> states = new LinkedHashMap<>();
         if (file.exists()) for (Object value : ModFiles.list(ModFiles.read(file).get("records"))) {
             Map<String, Object> state = ModFiles.object(value);
             states.put(ModFiles.string(state, "source"), state);
@@ -212,7 +213,9 @@ final class ModStore {
         try { ModFiles.delete(cleanup); } catch (IOException pendingCleanup) { /* Recovery retries cleanup-only bytes. */ }
     }
     void recover() throws IOException {
+        ModFiles.reclaimTemps(root.getParentFile());
         recoverMigration(); if (!root.exists()) return;
+        ModFiles.reclaimTemps(root);
         File journal = new File(root, ".transaction.json");
         if (journal.exists()) { Map<String, Object> j = ModFiles.read(journal); if (Boolean.TRUE.equals(j.get("committed"))) finishJournal(j); else { Files.delete(journal.toPath()); ModFiles.syncDir(root); } }
         File[] children = root.listFiles(); if (children == null) throw new IOException("Cannot recover mod storage");
@@ -221,6 +224,13 @@ final class ModStore {
             if (!target.exists()) ModFiles.move(child, target); else try { ModFiles.delete(child); } catch (IOException pendingCleanup) { /* The committed replacement remains authoritative; retain cleanup bytes. */ }
         }
         for (File child : children) if (child.getName().startsWith(".installing-") || child.getName().startsWith(".deleting-")) { try { ModFiles.delete(child); } catch (IOException cleanup) { if (child.getName().startsWith(".installing-")) throw cleanup; } }
+        try (DirectoryStream<Path> entries = Files.newDirectoryStream(root.toPath())) {
+            for (Path entry : entries) {
+                File dir = entry.toFile();
+                if (Files.isDirectory(entry, LinkOption.NOFOLLOW_LINKS) && (dir.getName().matches("[a-f0-9-]{36}")
+                        || Files.isRegularFile(new File(dir, "mod.json").toPath(), LinkOption.NOFOLLOW_LINKS))) ModFiles.reclaimTemps(dir);
+            }
+        }
     }
     void save(List<Mod> all) throws IOException {
         List<Mod> changed = new ArrayList<>();

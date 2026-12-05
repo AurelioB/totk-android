@@ -12,6 +12,7 @@ import java.util.*;
 /** Filesystem-only mod helpers. Installed content is private to the game directory, never provider-backed. */
 final class ModFiles {
     static final int JSON_LIMIT = 1 << 20;
+    static final String TEMP_PREFIX = ".totk-tmp-";
     static final Comparator<String> UTF8 = ModFiles::compareUtf8;
     private static int compareUtf8(String a, String b) {
         int i = 0, j = 0;
@@ -80,9 +81,10 @@ final class ModFiles {
         if (target.getName().endsWith(".json") && bytes.length > JSON_LIMIT) throw new Invalid("metadata", "JSON exceeds 1 MiB: " + target.getName());
         atomic(target, out -> out.write(bytes));
     }
+    /** Only publish into app-managed metadata/staging directories, never an original source folder. */
     static void atomic(File target, Writer writer) throws IOException {
         mkdir(target.getParentFile());
-        Path temp = new File(target.getParentFile(), "." + target.getName() + ".tmp-" + newId()).toPath();
+        Path temp = new File(target.getParentFile(), TEMP_PREFIX + newId()).toPath();
         boolean created = false;
         try {
             // Never open a pre-existing entry, including a hardlink or a planted old-style .tmp.
@@ -91,6 +93,17 @@ final class ModFiles {
             }
             move(temp.toFile(), target);
         } finally { if (created) Files.deleteIfExists(temp); }
+    }
+    /** Called on the serialized operation queue, with no publication active in this managed directory. */
+    static void reclaimTemps(File dir) throws IOException {
+        if (!Files.exists(dir.toPath(), LinkOption.NOFOLLOW_LINKS)) return;
+        if (!Files.isDirectory(dir.toPath(), LinkOption.NOFOLLOW_LINKS)) throw new Invalid("link_or_special", dir.toString());
+        boolean changed = false;
+        try (DirectoryStream<Path> entries = Files.newDirectoryStream(dir.toPath(), TEMP_PREFIX + "*")) {
+            // delete() walks without FOLLOW_LINKS: a planted link is unlinked, never traversed.
+            for (Path entry : entries) { delete(entry.toFile()); changed = true; }
+        }
+        if (changed) syncDir(dir);
     }
     static void delete(File root) throws IOException {
         if (!Files.exists(root.toPath(), LinkOption.NOFOLLOW_LINKS)) return;

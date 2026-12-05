@@ -20,7 +20,13 @@ final class ModLaunch {
     }
     static <T> T locked(File files, Gate gate, Work<T> work) throws IOException {
         gate.check();
-        try (GameLock.Hold held = GameLock.hold(files)) { held.requireFree(); gate.check(); return work.run(); }
+        try (GameLock.Hold held = GameLock.hold(files)) {
+            held.requireFree(); gate.check();
+            // Recover launch-marker temporaries under the same queue/game lease as their writers.
+            // interrupted() is also called by UI rendering, so it must not reclaim an active writer's temp.
+            ModFiles.reclaimTemps(files);
+            return work.run();
+        }
     }
     static void start(File files, ModStore store, boolean vanilla, ModFiles.Cancel cancel, ModFiles.Progress progress, Gate gate, long time, int pid, Executor main, Runnable start) throws IOException {
         locked(files, gate, () -> {
