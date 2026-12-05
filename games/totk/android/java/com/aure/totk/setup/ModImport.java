@@ -40,7 +40,6 @@ final class ModImport {
         boolean retained;
         boolean defaultPatches = true;
         File adoptedSource;
-        String adoptionWarning = "";
         Session(File version, String source, ModFiles.Cancel cancel, ModFiles.Progress progress) throws IOException {
             this.source = source; this.cancel = cancel; this.progress = progress;
             ModFiles.mkdir(version); staging = new File(version, ".installing-" + ModFiles.newId()); raw = new File(staging, "raw"); ModFiles.mkdir(raw);

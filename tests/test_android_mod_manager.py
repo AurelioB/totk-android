@@ -19,7 +19,7 @@ class StorageLocation { static File gameDir(Context c){return c.game;} static Fi
 class InstallState { static boolean allowed=true; static GameLock.Result gameState(Context c){return allowed?GameLock.check(c.files,false):new GameLock.Result(GameLock.State.GAME,"game owns slot");} }
 class SetupService { static class Status {boolean running;} static final Status status=new Status(); static int started,stopped; static void startModWork(Context c,Uri u){started++;} static void stopModWork(){stopped++;} }
 class Inputs { static class Item {String name; Item(String n){name=n;}} static Item describe(Object r,Uri u){return new Item(u.name);} }
-class Strings { static final String MODS_NEXT="Next start",MODS_CANCELLED="Cancelled",MODS_SAFETY_PREPARING="Preparing safety"; }
+class Strings { static final String MODS_NEXT="Next start",MODS_CANCELLED="Cancelled",MODS_SAFETY_PREPARING="Preparing safety",MODS_ADOPTED="Imported. The original folder is still in %s; you can delete it with a file manager."; }
 class ModNative extends ModStoreProbe.Api { ModNative(Object... context) {} }
 class ModDocuments {
  static boolean fail,block,zip; static CountDownLatch entered=new CountDownLatch(1),release=new CountDownLatch(1);
@@ -54,21 +54,16 @@ public class ModManagerProbe {
     ModManager.load(c);flush();require(ModManager.ok&&ModManager.folders.size()==256&&ModManager.scanWarning.contains("More folders not shown"),"manager lost partial scan results/warning");
     for(ModScan.Folder folder:ModManager.folders)ModFiles.delete(folder.directory);
     ModManager.scan(c);flush();require(ModManager.ok&&ModManager.folders.size()==1&&ModManager.scanWarning.isEmpty(),"later manager scan retained stale overflow warning");
-   }else if(args[0].equals("scan")||args[0].equals("adopt-preflight")||args[0].equals("adopt-delete-failure")){
+   }else if(args[0].equals("scan")||args[0].equals("adopt-preflight")){
     File source=new File(store.root,"hand placed/romfslite/new");source.getParentFile().mkdirs();java.nio.file.Files.writeString(source.toPath(),"new");
     ModManager.load(c);flush();require(ModManager.folders.size()==1&&source.isFile()&&store.load().size()==1,"open-screen scan adopted or missed folder");
     ModScan.Folder folder=ModManager.folders.get(0);ModManager.adopt(c,folder,false);flush();require(ModManager.preview==null&&source.isFile(),"unconfirmed manager adoption");
     ModManager.adopt(c,folder,true);flush();require(ModManager.preview!=null&&store.load().size()==1,"confirmed source bypassed preview");
-    if(args[0].equals("adopt-delete-failure")){
-     ModManager.preview.close();
-     ModManager.preview=ModScan.adopt(store,folder,ModManager.inbox,true,new ModFiles.Cancel(),ModStoreProbe.progress,dir->{java.nio.file.Files.delete(source.toPath());throw new IOException("partial cleanup");});
-    }
     ModManager.prepare(c);flush();require(ModManager.preview!=null&&ModManager.preview.prepared(),"scanned source missed normal validation");
     if(args[0].equals("adopt-preflight"))api.accept=false;
     ModManager.install(c,false);flush();
-    if(args[0].equals("adopt-delete-failure"))require(ModManager.ok&&ModManager.preview==null&&store.load().size()==2&&new File(folder.directory,ModScan.MARKER).isFile()&&ModManager.folders.isEmpty()&&ModManager.message.contains("original copy can be deleted"),"cleanup failure was reported as failed install or lost its marked-source warning");
-    else if(api.accept)require(ModManager.ok&&ModManager.preview==null&&!source.exists()&&store.load().size()==2&&ModManager.folders.isEmpty(),"adoption did not complete catalog/source cutover");
-    else require(!ModManager.ok&&ModManager.preview==null&&source.isFile()&&!folder.problem.isEmpty()&&store.load().size()==1,"failed validation did not restore/list source");
+    if(api.accept)require(ModManager.ok&&ModManager.preview==null&&java.nio.file.Files.readString(source.toPath()).equals("new")&&store.load().size()==2&&ModManager.folders.isEmpty()&&ModManager.importedSource.equals(folder.directory.getCanonicalFile())&&ModManager.message.equals("Imported. The original folder is still in "+folder.directory.getCanonicalPath()+"; you can delete it with a file manager."),"adoption lost its preserved source, private scan state or success/copy path");
+    else require(!ModManager.ok&&ModManager.preview==null&&source.isFile()&&!folder.problem.isEmpty()&&store.load().size()==1&&ModManager.importedSource==null,"failed validation did not preserve/list source");
    }else if(args[0].equals("draft")){
     store.publish(false,new ModFiles.Cancel(),ModStoreProbe.progress);String active=java.nio.file.Files.readString(new File(store.root,"active.txt").toPath());int[] calls={0};
     ModStoreProbe.Api draftApi=new ModStoreProbe.Api(){public Map<String,Object> preflight(File g,File p)throws IOException{calls[0]++;String text=java.nio.file.Files.readString(p.toPath());require(!text.contains("\nromfs\t"),"draft preflight used saved enable state");return ModFiles.map("ok",false,"safety","missing","errors",List.of());}};
@@ -135,7 +130,7 @@ class ModManagerTests(unittest.TestCase):
                        check=True, text=True, timeout=30)
 
     def test_worker_flows_and_refusals(self):
-        for mode in ('scan', 'scan-limit', 'adopt-preflight', 'adopt-delete-failure', 'draft', 'provider', 'cancel', 'cancel-zip', 'required', 'preflight', 'gate', 'storage', 'install'):
+        for mode in ('scan', 'scan-limit', 'adopt-preflight', 'draft', 'provider', 'cancel', 'cancel-zip', 'required', 'preflight', 'gate', 'storage', 'install'):
             with self.subTest(mode=mode):
                 result = subprocess.run(['java', *JAVA_FLAGS, '-cp', str(self.classes), 'com.aure.totk.setup.ModManagerProbe', mode,
                                          tempfile.mkdtemp(dir=self.work)], capture_output=True, text=True, timeout=20)

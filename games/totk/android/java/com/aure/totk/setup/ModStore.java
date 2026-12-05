@@ -123,6 +123,27 @@ final class ModStore {
         if (choices) mod.roots();
     }
     private static void digest(String s) throws IOException { if (!s.matches("[0-9a-f]{64}")) throw new ModFiles.Invalid("metadata", "Invalid digest"); }
+    /** Catalog-owned provenance outlives replacement/deletion of an imported mod. Never stored in the source. */
+    Map<String, Object> adoptedSource(String source) throws IOException {
+        File file = adoptionFile(source);
+        return file.exists() ? ModFiles.read(file) : null;
+    }
+    private File adoptionFile(String source) throws IOException {
+        return ModFiles.child(root, ".adopted-sources/" + ModFiles.sha(source) + ".json");
+    }
+    private void recordAdoptions(List<Object> records, List<Object> installs) throws IOException {
+        Set<String> recorded = new HashSet<>();
+        for (Object value : records) {
+            if (!installs.contains(ModFiles.object(value).get("id"))) continue;
+            Object adoption = ModFiles.object(ModFiles.object(value).get("source")).get("adoption");
+            if (adoption == null) continue;
+            Map<String, Object> state = ModFiles.object(adoption); String source = ModFiles.string(state, "source");
+            if (!recorded.add(source)) continue;
+            ModFiles.string(state, "identity"); ModFiles.string(state, "summary");
+            String text = ModFiles.json(state); Map<String, Object> previous = adoptedSource(source);
+            if (previous == null || !ModFiles.json(previous).equals(text)) ModFiles.atomic(adoptionFile(source), text);
+        }
+    }
     /** A complete committed journal is the roll-forward decision, including multi-mod installs/reorders. */
     void transaction(List<Mod> changed, List<String> installs) throws IOException {
         ModFiles.mkdir(root); List<Object> records = new ArrayList<>();
@@ -142,6 +163,8 @@ final class ModStore {
             if (!target.isDirectory()) throw new IOException("Committed install missing: " + id);
         }
         for (Object value : ModFiles.list(journal.get("records"))) { Mod mod = new Mod(ModFiles.object(value)); validate(mod, false); File dir = ModFiles.child(root, mod.id); if (!dir.isDirectory()) throw new IOException("Committed mod missing: " + mod.id); ModFiles.atomic(new File(dir, "mod.json"), ModFiles.json(mod.data)); }
+        // Replayable with the committed journal, before its removal, without ever reopening the original.
+        recordAdoptions(ModFiles.list(journal.get("records")), ModFiles.list(journal.get("installs")));
         for (Object value : ModFiles.list(journal.get("installs"))) retireBackup((String) value);
         Files.deleteIfExists(new File(root, "active.txt").toPath()); Files.delete(new File(root, ".transaction.json").toPath()); ModFiles.syncDir(root);
     }

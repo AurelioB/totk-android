@@ -15,7 +15,9 @@ final class Strings {
     static final String MODS_SCAN = "Scan for new folders", MODS_SCAN_HINT = "Find hand-placed mods; review each folder before installing";
     static final String MODS_DROP = "Add mods here", MODS_COPY_PATH = "Copy path";
     static final String MODS_DROP_HINT = "Copy folders here over USB. Android may hide Android/data from on-device file managers; Folder import also works.";
-    static final String MODS_ADOPT_HINT = "Review a staged copy through the normal import preview. Cancel or failed validation leaves the originals intact. After installation is verified, the original folder is removed if possible. Code patches require your review.";
+    static final String MODS_ADOPT_HINT = "Review a staged copy through the normal import preview. The app never changes or deletes the original folder; you can delete it with a file manager after importing. Code patches require your review.";
+    static final String MODS_ADOPTED = "Imported. The original folder is still in %s; you can delete it with a file manager.";
+    static final String MODS_SOURCE_CHANGED = "This previously imported folder changed. Review it as a new source.";
     static final String MODS_ORDER = "Change order", MODS_ORDER_HINT = "Highest priority first. A lower mod's options never outrank a higher mod. Code overlaps always block.";
     static final String MODS_EMPTY = "No mods installed. Add a folder or ZIP to begin.";
     static final String MODS_ON = "On", MODS_OFF = "Off", MODS_ENABLE = "Enable ", MODS_ENABLE_ACTION = "Enable mod";

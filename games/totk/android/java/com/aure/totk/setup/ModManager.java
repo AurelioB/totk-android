@@ -20,6 +20,7 @@ final class ModManager {
     static volatile List<ModScan.Folder> folders = Collections.emptyList();
     static volatile String scanWarning = "";
     static volatile File inbox;
+    static volatile File importedSource;
     static ModStore.Native nativeApi;
     static volatile Map<String, Object> diagnostics = Collections.emptyMap();
     private static ModFiles.Cancel cancel;
@@ -35,7 +36,7 @@ final class ModManager {
         inbox = StorageLocation.modInbox(context);
         run(context, "Reading mods", false, null, (store, token, progress) -> {
             if (preview == null && !SetupService.status.running && InstallState.gameState(context).free()) {
-                ModLaunch.locked(context.getFilesDir(), () -> { if (!InstallState.gameState(context).free()) throw new IOException("Game started while recovering mods"); }, () -> { store.recover(); ModScan.recover(store, inbox); return null; });
+                ModLaunch.locked(context.getFilesDir(), () -> { if (!InstallState.gameState(context).free()) throw new IOException("Game started while recovering mods"); }, () -> { store.recover(); return null; });
             }
             catalog = store.load();
             if (inbox != null) ModFiles.mkdir(inbox);
@@ -47,6 +48,7 @@ final class ModManager {
         Context context = owner.getApplicationContext();
         File game = StorageLocation.gameDir(context);
         busy = true; ok = false; message = ""; completion = ""; phase = label; detail = game.getPath(); bytes = 0; files = 0; cancel = new ModFiles.Cancel(); generation++;
+        importedSource = null;
         ModFiles.Cancel token = cancel;
         if (mutation) {
             try { SetupService.startModWork(context, source); }
@@ -144,7 +146,11 @@ final class ModManager {
                     List<ModStore.Mod> owners = new ArrayList<>(catalog); for (ModPackage.Candidate c : pack.candidates) owners.add(0, c.mod);
                     completion = ModStore.diagnosticsSummary(diagnostics, owners);
                 }
-                if (!pack.session.adoptionWarning.isEmpty()) completion = (completion.isEmpty() ? "" : completion + "\n\n") + pack.session.adoptionWarning;
+                if (pack.session.adoptedSource != null) {
+                    importedSource = pack.session.adoptedSource;
+                    completion = (completion.isEmpty() ? "" : completion + "\n\n")
+                            + String.format(Locale.ROOT, Strings.MODS_ADOPTED, importedSource.getPath());
+                }
                 pack.close(); preview = null; catalog = store.load();
             } catch (IOException | RuntimeException failed) {
                 if (pack.session.adoptedSource != null) importFailed(pack, failed);

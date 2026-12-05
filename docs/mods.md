@@ -125,12 +125,19 @@ wrapper detection, validation, manifests and option choices. Scanning alone neve
 Code patches start unselected for hand-placed folders; select trusted compatible files explicitly.
 Choose **Install** only after reviewing the preview.
 
-Adoption always copies into staging, so Cancel, validation failure or interruption before installation
-leaves every original file intact, including patches omitted by **Import game files only**.
-Only after the catalog commit is durable and the installed copy is checked does the app try to remove
-the source folder, including its accompanying notes. If cleanup cannot finish, the installed mod stays
-installed and a `.totk-adopted` marker records its IDs so the source is not offered again; the screen
-explains that the original copy can be deleted. Keep enough free space for both copies during import.
+Adoption always copies into staging. The app never writes into or deletes from a hand-placed source
+folder, including its notes and patches omitted by **Import game files only**. Cancel, validation
+failure and interrupted installation leave the originals intact. After importing, the screen says
+**Imported. The original folder is still in &lt;path&gt;; you can delete it with a file manager.**
+Use the adjacent **Copy path** to locate it. Keep enough free space for both copies until you remove
+the original yourself.
+
+The catalog privately remembers imported source paths, directory device/inode identities, and a
+size/modification-time summary of their top-level entries. An unchanged source is not offered again,
+even after restarting the app or deleting/replacing the installed mod. A changed identity or top-level
+summary offers the folder as new with a note; it does not update the installed copy automatically.
+Scanning does not hash payloads or inspect nested file changes: use **Add mod → Folder** and **Replace**
+for edits confined to deeper files. No marker is written into the source.
 Failed imports stay in place with their reason; fix the package and scan again. An existing legacy
 `manifest.tsv` belongs to the separate one-time migration; its files are never adopted twice.
 
