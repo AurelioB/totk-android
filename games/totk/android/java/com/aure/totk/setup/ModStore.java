@@ -224,13 +224,27 @@ final class ModStore {
             if (!target.exists()) ModFiles.move(child, target); else try { ModFiles.delete(child); } catch (IOException pendingCleanup) { /* The committed replacement remains authoritative; retain cleanup bytes. */ }
         }
         for (File child : children) if (child.getName().startsWith(".installing-") || child.getName().startsWith(".deleting-")) { try { ModFiles.delete(child); } catch (IOException cleanup) { if (child.getName().startsWith(".installing-")) throw cleanup; } }
-        try (DirectoryStream<Path> entries = Files.newDirectoryStream(root.toPath())) {
-            for (Path entry : entries) {
-                File dir = entry.toFile();
-                if (Files.isDirectory(entry, LinkOption.NOFOLLOW_LINKS) && (dir.getName().matches("[a-f0-9-]{36}")
-                        || Files.isRegularFile(new File(dir, "mod.json").toPath(), LinkOption.NOFOLLOW_LINKS))) ModFiles.reclaimTemps(dir);
-            }
+        List<Mod> catalog = load();
+        Set<String> sources = new HashSet<>(adoptedSources().keySet());
+        for (Mod mod : catalog) {
+            Object provenance = mod.data.get("source");
+            if (!(provenance instanceof Map)) continue;
+            Object adoption = ModFiles.object(provenance).get("adoption");
+            if (adoption instanceof Map) sources.add(ModFiles.string(ModFiles.object(adoption), "source"));
         }
+        // Neither mod.json presence nor an ID-shaped name grants ownership. Both committed
+        // metadata records must agree, and retained source provenance always takes priority.
+        for (Mod mod : catalog) if (mod.error.isEmpty()) {
+            File dir = ModFiles.child(root, mod.id);
+            if (!sources.contains(dir.getCanonicalPath()) && committedInventory(mod, dir)) ModFiles.reclaimTemps(dir);
+        }
+    }
+    private static boolean committedInventory(Mod mod, File dir) {
+        try {
+            return ModFiles.read(ModFiles.child(dir, "inventory.json")).equals(ModFiles.map("schema", 1L,
+                    "romfsRoots", mod.data.get("romfsRoots"), "patches", mod.data.get("patches"),
+                    "files", mod.data.get("fileCount"), "bytes", mod.data.get("sizeBytes")));
+        } catch (IOException invalid) { return false; /* Missing/malformed inventory cannot authorize deletion. */ }
     }
     void save(List<Mod> all) throws IOException {
         List<Mod> changed = new ArrayList<>();

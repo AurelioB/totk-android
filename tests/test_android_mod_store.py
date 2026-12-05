@@ -78,6 +78,42 @@ public class ModStoreProbe {
  public static void main(String[] args) throws Exception {
    File game=new File(args[1]); base(game); Api api=new Api(); ModStore store=new ModStore(game,new File(game,"private"),api);
    switch(args[0]) {
+    case "temp-source-ownership": {
+      File original=new File(store.root,"retained-source"),file=new File(original,"romfs/file");file.getParentFile().mkdirs();Files.writeString(file.toPath(),"original");
+      ModStore.Mod installed=adopt(store,original,null);
+      // Even a complete, self-consistent catalog-looking record cannot override source provenance.
+      ModStore.Mod copied=installed.copy();copied.data.put("id",original.getName());
+      Files.writeString(new File(original,"mod.json").toPath(),ModFiles.json(copied.data));
+      Files.copy(new File(store.root,installed.id+"/inventory.json").toPath(),new File(original,"inventory.json").toPath());
+      List<File> sources=List.of(original,new File(store.root,"loose-metadata"),new File(store.root,ModFiles.newId()),new File(store.root,"uncommitted-inventory"));
+      Map<File,Map<String,String>> before=new LinkedHashMap<>();
+      for(File source:sources){
+        source.mkdirs();
+        if(!source.equals(original)){
+          ModStore.Mod authored=installed.copy();authored.data.put("id",source.getName());
+          Files.writeString(new File(source,"mod.json").toPath(),ModFiles.json(authored.data));
+        }
+        if(source.getName().equals("uncommitted-inventory")){
+          Map<String,Object> inventory=ModFiles.read(new File(store.root,installed.id+"/inventory.json"));inventory.put("bytes",999L);
+          Files.writeString(new File(source,"inventory.json").toPath(),ModFiles.json(inventory));
+        }
+        Files.writeString(new File(source,ModFiles.TEMP_PREFIX+"x").toPath(),"source attachment, not a publication temp");
+        before.put(source,snapshot(source));
+      }
+      File managed=new File(store.root,installed.id),orphan=new File(managed,ModFiles.TEMP_PREFIX+ModFiles.newId());
+      Files.writeString(orphan.toPath(),"crash");
+      store.recover();
+      require(!orphan.exists(),"real committed metadata temps were not reclaimed");
+      for(File source:sources)require(snapshot(source).equals(before.get(source)),"recovery mutated source metadata/UUID-like folder "+source);
+      Files.delete(new File(store.privateDir,"mods/adopted-sources.json").toPath());
+      Files.writeString(orphan.toPath(),"another crash");store.recover();
+      require(!orphan.exists(),"catalog ownership was lost after history pruning");
+      for(File source:sources)require(snapshot(source).equals(before.get(source)),"recovery ignored installed source provenance "+source);
+      File launchOrphan=new File(store.privateDir,ModFiles.TEMP_PREFIX+ModFiles.newId());Files.writeString(launchOrphan.toPath(),"crashed marker");
+      ModLaunch.start(store.privateDir,store,true,new ModFiles.Cancel(),progress,()->{},1,42,Runnable::run,()->{});
+      require(!launchOrphan.exists(),"launch recovery retained its own orphan");
+      for(File source:sources)require(snapshot(source).equals(before.get(source)),"launch recovery changed source "+source);break;
+    }
     case "temp-recovery": {
       File original=source(store),attachment=new File(original,ModFiles.TEMP_PREFIX+"user-attachment");Files.writeString(attachment.toPath(),"keep original attachment");
       ModStore.Mod installed=adopt(store,original,null);Map<String,String> sourceBefore=snapshot(original);
@@ -624,6 +660,11 @@ class ModStoreTests(unittest.TestCase):
 
     def test_crashed_atomic_temporaries_are_reclaimed_without_following_links(self):
         result = subprocess.run(['java', *JAVA_FLAGS, '-cp', str(self.classes), 'com.aure.totk.setup.ModStoreProbe', 'temp-recovery',
+                                 tempfile.mkdtemp(dir=self.work)], capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_temporary_recovery_requires_committed_ownership_and_excludes_sources(self):
+        result = subprocess.run(['java', *JAVA_FLAGS, '-cp', str(self.classes), 'com.aure.totk.setup.ModStoreProbe', 'temp-source-ownership',
                                  tempfile.mkdtemp(dir=self.work)], capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
