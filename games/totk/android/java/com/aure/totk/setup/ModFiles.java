@@ -74,13 +74,23 @@ final class ModFiles {
         if (Files.exists(to.toPath(), LinkOption.NOFOLLOW_LINKS)) throw new Invalid("duplicate", to.toString());
         Files.move(from.toPath(), to.toPath(), StandardCopyOption.ATOMIC_MOVE);
     }
+    interface Writer { void write(OutputStream out) throws IOException; }
     static void atomic(File target, String text) throws IOException {
-        if (target.getName().endsWith(".json") && text.getBytes(StandardCharsets.UTF_8).length > JSON_LIMIT) throw new Invalid("metadata", "JSON exceeds 1 MiB: " + target.getName());
-        mkdir(target.getParentFile()); File temp = new File(target.getPath() + ".tmp");
+        byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+        if (target.getName().endsWith(".json") && bytes.length > JSON_LIMIT) throw new Invalid("metadata", "JSON exceeds 1 MiB: " + target.getName());
+        atomic(target, out -> out.write(bytes));
+    }
+    static void atomic(File target, Writer writer) throws IOException {
+        mkdir(target.getParentFile());
+        Path temp = new File(target.getParentFile(), "." + target.getName() + ".tmp-" + newId()).toPath();
+        boolean created = false;
         try {
-            try (FileOutputStream out = new FileOutputStream(temp)) { out.write(text.getBytes(StandardCharsets.UTF_8)); out.getFD().sync(); }
-            move(temp, target);
-        } finally { Files.deleteIfExists(temp.toPath()); }
+            // Never open a pre-existing entry, including a hardlink or a planted old-style .tmp.
+            try (FileChannel channel = FileChannel.open(temp, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
+                created = true; writer.write(java.nio.channels.Channels.newOutputStream(channel)); channel.force(true);
+            }
+            move(temp.toFile(), target);
+        } finally { if (created) Files.deleteIfExists(temp); }
     }
     static void delete(File root) throws IOException {
         if (!Files.exists(root.toPath(), LinkOption.NOFOLLOW_LINKS)) return;

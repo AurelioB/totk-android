@@ -106,7 +106,8 @@ final class ModImport {
             File target = take ? ModFiles.child(raw, canonical(path)) : null;
             if (take) { ModFiles.mkdir(target.getParentFile()); space(); }
             MessageDigest sha = ModFiles.digest(); CRC32 crc = new CRC32(); long size = 0;
-            try (OutputStream out = take ? Files.newOutputStream(target.toPath(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE) : OutputStream.nullOutputStream()) {
+            try (java.nio.channels.FileChannel channel = take ? java.nio.channels.FileChannel.open(target.toPath(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS) : null;
+                 OutputStream out = take ? java.nio.channels.Channels.newOutputStream(channel) : OutputStream.nullOutputStream()) {
                 for (int n; (n = in.read(buffer)) != -1;) {
                     cancel.check(); if (n == 0) continue;
                     if (n > MAX_BYTES - bytes) throw new ModFiles.Invalid("too_big", "Decoded content exceeds 64 GiB");
@@ -117,10 +118,10 @@ final class ModImport {
                     out.write(buffer, 0, n); sha.update(buffer, 0, n); crc.update(buffer, 0, n);
                     progress.update("Copying", bytes, files.size(), path);
                 }
+                if (take) channel.force(true);
             } catch (FileAlreadyExistsException duplicate) { throw new ModFiles.Invalid("duplicate", path); }
             if (zip != null && (size != zip.getSize() || crc.getValue() != zip.getCrc())) throw new ModFiles.Invalid("bad_zip", "CRC or size mismatch: " + path);
-            if (take) { try (java.nio.channels.FileChannel ch = java.nio.channels.FileChannel.open(target.toPath(), StandardOpenOption.WRITE)) { ch.force(true); }
-                files.add(new Entry(canonical(path), ModFiles.hex(sha.digest()), size)); }
+            if (take) files.add(new Entry(canonical(path), ModFiles.hex(sha.digest()), size));
         }
         private void space() throws IOException { if (staging.getUsableSpace() < MIN_FREE) throw new ModFiles.Invalid("no_space", "Keep 256 MiB free on the selected game storage"); }
         @Override public void close() throws IOException { if (!retained) ModFiles.delete(staging); }
@@ -157,14 +158,16 @@ final class ModImport {
     static void addZip(Session session, InputStream source) throws IOException {
         File archive = new File(session.staging, "source.zip");
         try {
-            try (BufferedInputStream in = new BufferedInputStream(source); FileOutputStream out = new FileOutputStream(archive)) {
+            ModFiles.atomic(archive, out -> {
+              try (BufferedInputStream in = new BufferedInputStream(source)) {
                 session.cancel.attach(source);
                 in.mark(4); byte[] magic = in.readNBytes(4); in.reset();
                 if (Arrays.equals(magic, new byte[]{'T', 'K', 'P', 'K'})) throw new ModFiles.Invalid("tkcl", "Native changelogs are not full files. Export full-file output or obtain a source folder/ZIP.");
                 if (magic.length != 4 || magic[0] != 'P' || magic[1] != 'K' || magic[2] != 3 && magic[2] != 5 || magic[3] != 4 && magic[3] != 6) throw new ModFiles.Invalid("bad_zip", "Not a ZIP archive");
                 long size = 0;
                 for (int n; (n = in.read(session.buffer)) != -1;) { session.cancel.check(); size += n; if (size > MAX_BYTES) throw new ModFiles.Invalid("too_big", "Archive exceeds 64 GiB"); session.space(); out.write(session.buffer, 0, n); session.progress.update("Reading archive", size, 0, session.source); }
-            } finally { session.cancel.attach(null); }
+              } finally { session.cancel.attach(null); }
+            });
             checkDirectory(archive, session.cancel);
             try (ZipFile zip = new ZipFile(archive)) {
                 for (Enumeration<? extends ZipEntry> all = zip.entries(); all.hasMoreElements();) {

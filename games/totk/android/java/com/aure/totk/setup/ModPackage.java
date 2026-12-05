@@ -183,19 +183,19 @@ final class ModPackage implements Closeable {
                     if (!byPath.isEmpty()) {
                         cancel.check(); File destination = ModFiles.child(target, source.getKey() + "/romfs"); ModFiles.mkdir(destination);
                         if (authored != null) validateManifest(authored, byPath, base, cancel);
-                        File manifestFile = new File(destination, "manifest.tsv"); long bytes = 0;
-                        try (FileOutputStream stream = new FileOutputStream(manifestFile);
-                             BufferedWriter manifest = new BufferedWriter(new OutputStreamWriter(stream, StandardCharsets.UTF_8))) {
+                        File manifestFile = new File(destination, "manifest.tsv"); long[] totals = {0, count};
+                        ModFiles.atomic(manifestFile, stream -> {
+                            BufferedWriter manifest = new BufferedWriter(new OutputStreamWriter(stream, StandardCharsets.UTF_8));
                             manifest.write("# path\tsize\tsha256\toriginal_sha256\n");
                             for (Map.Entry<String, ModImport.Entry> row : byPath.entrySet()) {
-                                cancel.check(); progress.update("Checking original files", bytes, (int) count, row.getKey()); ModImport.Entry entry = row.getValue();
+                                cancel.check(); progress.update("Checking original files", totals[0], (int) totals[1], row.getKey()); ModImport.Entry entry = row.getValue();
                                 manifest.write(row.getKey() + "\t" + entry.bytes + "\t" + entry.sha + "\t" + base.original(row.getKey()) + "\n");
-                                File to = ModFiles.child(destination, row.getKey()); ModFiles.mkdir(to.getParentFile()); session.move(ModFiles.child(session.raw, entry.path), to); bytes += entry.bytes; count++;
+                                File to = ModFiles.child(destination, row.getKey()); ModFiles.mkdir(to.getParentFile()); session.move(ModFiles.child(session.raw, entry.path), to); totals[0] += entry.bytes; totals[1]++;
                             }
-                            manifest.flush(); stream.getFD().sync();
-                        }
-                        syncTree(destination);
-                        roots.add(ModFiles.map("path", source.getKey() + "/romfs", "sha256", ModFiles.sha(manifestFile, cancel), "files", (long) byPath.size(), "bytes", bytes)); size += bytes;
+                            manifest.flush();
+                        });
+                        count = totals[1]; syncTree(destination);
+                        roots.add(ModFiles.map("path", source.getKey() + "/romfs", "sha256", ModFiles.sha(manifestFile, cancel), "files", (long) byPath.size(), "bytes", totals[0])); size += totals[0];
                     }
                 }
                 patches.sort(Comparator.comparing(p -> String.valueOf(((Map<?, ?>) p).get("path")), ModFiles.UTF8));

@@ -89,7 +89,7 @@ public class ModScreensProbe {
  static EditText query(View v){if(v instanceof EditText)return (EditText)v;if(v instanceof LinearLayout)for(View c:((LinearLayout)v).children){EditText q=query(c);if(q!=null)return q;}return null;}
  static void complete(Host h)throws Exception {Runnable callback=h.activity.callbacks.poll(5,java.util.concurrent.TimeUnit.SECONDS);require(callback!=null,"latest file request was not serviced");callback.run();}
  public static void main(String[] args)throws Exception {
-  File game=new File(args[1]);ModStoreProbe.base(game);StorageLocation.game=game;ModStore store=new ModStore(game,new ModStoreProbe.Api());ModStore.Mod mod;
+  File game=new File(args[1]);ModStoreProbe.base(game);StorageLocation.game=game;ModStore store=new ModStore(game,new File(game,"private"),new ModStoreProbe.Api());ModStore.Mod mod;
   try(ModPackage p=ModStoreProbe.pack(store,"choices",new String[][]{{"romfs/base","base"},{"options/g/info.json","{\"Type\":3}"},{"options/g/a/info.json","{\"IsDefaultSelected\":true}"},{"options/g/a/romfs/shared","A"},{"options/g/b/romfs/shared","B"}})){p.install(new ModFiles.Cancel(),ModStoreProbe.progress,false);mod=p.candidates.get(0).mod;}
   ModStore.Mod second=ModStoreProbe.install(store,"second");ModManager.catalog=store.load();Host h=new Host();h.activity.files=new File(game,"private");h.activity.files.mkdirs();ModScreens screen=new ModScreens(h);
   Map<String,Object> group=ModFiles.object(mod.groups().get(0));List<Object> options=ModFiles.list(group.get("options"));String gid=(String)group.get("id"),a=(String)ModFiles.object(options.get(0)).get("id"),b=(String)ModFiles.object(options.get(1)).get("id");
@@ -112,7 +112,11 @@ public class ModScreensProbe {
     ModScan.Folder folder=ModScan.scan(store,ModManager.inbox,new ModFiles.Cancel()).folders.get(0);
     try(ModPackage p=ModScan.adopt(store,folder,ModManager.inbox,true,new ModFiles.Cancel(),ModStoreProbe.progress)){p.reviewed=true;p.install(new ModFiles.Cancel(),ModStoreProbe.progress,false);}
     java.nio.file.Files.writeString(new File(original,"notes.txt").toPath(),"changed");ModManager.folders=ModScan.scan(store,ModManager.inbox,new ModFiles.Cancel()).folders;
-    require(texts(draw(screen,h)).stream().anyMatch(t->t.contains(Strings.MODS_SOURCE_CHANGED)),"changed source note is not visible");return;
+    require(texts(draw(screen,h)).stream().anyMatch(t->t.contains(Strings.MODS_SOURCE_CHANGED)),"changed source note is not visible");
+    java.nio.file.Files.delete(new File(store.privateDir,"mods/adopted-sources.json").toPath());
+    ModManager.folders=ModScan.scan(store,ModManager.inbox,new ModFiles.Cancel()).folders;
+    Widgets.Row found=(Widgets.Row)find(draw(screen,h),"mods:found:0");
+    require(found.hint.getText().toString().contains(Strings.MODS_IMPORTED_BEFORE)&&!found.hint.getText().toString().contains(Strings.MODS_SOURCE_CHANGED),"history-pruned source lost its imported-before found-row note");return;
    }
    if(args[0].equals("order")){
     click(screen,h,"mods:order");click(screen,h,"order:"+second.id);h.choose("mods:up:"+second.id);click(screen,h,"mods:order:save");require(ModManager.ordered.get(0).equals(second.id),"controller did not save reorder");require(store.load().get(0).id.equals(mod.id),"draft reordered persisted state before worker");

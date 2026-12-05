@@ -63,9 +63,104 @@ public class ModStoreProbe {
    File patch=new File(source,"exefs/a.ips");patch.getParentFile().mkdirs();Files.writeString(patch.toPath(),"PATCH");
    Files.writeString(new File(source,"notes.txt").toPath(),"notes");return source;
  }
+ static void trap(File target, File outside, boolean symbolic) throws IOException {
+   ModFiles.mkdir(target.getParentFile());Files.deleteIfExists(target.toPath());
+   if(symbolic)Files.createSymbolicLink(target.toPath(),outside.toPath());else Files.createLink(target.toPath(),outside.toPath());
+ }
+ static void traps(File target, File outside, boolean symbolic) throws IOException {
+   for(String name:List.of(target.getName()+".tmp","."+target.getName()+".tmp","."+target.getName()+".tmp-planted",target.getName()+".tmp-00000000-0000-0000-0000-000000000000"))
+     trap(new File(target.getParentFile(),name),outside,symbolic);
+ }
+ static ModStore.Mod adopt(ModStore store, File source, File inbox) throws Exception {
+   ModScan.Folder folder=ModScan.scan(store,inbox,new ModFiles.Cancel()).folders.stream().filter(f->f.directory.equals(source)).findFirst().orElseThrow();
+   try(ModPackage p=ModScan.adopt(store,folder,inbox,true,new ModFiles.Cancel(),progress)){p.reviewed=true;p.install(new ModFiles.Cancel(),progress,false);return p.candidates.get(0).mod;}
+ }
  public static void main(String[] args) throws Exception {
-   File game=new File(args[1]); base(game); Api api=new Api(); ModStore store=new ModStore(game,api);
+   File game=new File(args[1]); base(game); Api api=new Api(); ModStore store=new ModStore(game,new File(game,"private"),api);
    switch(args[0]) {
+    case "atomic-links": {
+      for(boolean symbolic:List.of(true,false)){
+        File outside=new File(game,symbolic?"outside-sym":"outside-hard");Files.writeString(outside.toPath(),"outside must not change");
+        List<File> targets=List.of(new File(store.root,"active.txt"),new File(store.root,".candidate.txt"),new File(store.root,".transaction.json"),
+          new File(game,"mods/.migration.json"),new File(store.privateDir,"mods/adopted-sources.json"),new File(store.privateDir,"mods-boot-in-progress"),new File(store.privateDir,"mods-last-launch"),
+          new File(store.root,"staged/mod.json"),new File(store.root,"staged/inventory.json"),new File(store.root,"staged/candidate.txt"),new File(store.root,"staged/base/romfs/manifest.tsv"),new File(store.root,"staged/source.zip"));
+        for(File target:targets){
+          traps(target,outside,symbolic);trap(target,outside,symbolic);
+          ModFiles.atomic(target,"published");require(Files.readString(target.toPath()).equals("published")&&!Files.isSymbolicLink(target.toPath()),"atomic target not replaced");
+          require(Files.readString(outside.toPath()).equals("outside must not change"),"atomic publication followed link beside "+target);
+          Set<String> before=new HashSet<>(Arrays.asList(target.getParentFile().list()));
+          try{ModFiles.atomic(target,out->{out.write(1);throw new IOException("injected write failure");});throw new AssertionError("writer failure swallowed");}
+          catch(IOException expected){require(expected.getMessage().equals("injected write failure"),"wrong write failure");}
+          require(before.equals(new HashSet<>(Arrays.asList(target.getParentFile().list())))&&Files.readString(target.toPath()).equals("published"),"failed atomic left a temp or changed target");
+        }
+      }break;
+    }
+    case "helper-links": {
+      for(boolean symbolic:List.of(true,false)){
+        File child=new File(game,symbolic?"sym":"hard");base(child);ModStore s=new ModStore(child,new File(child,"private"),api);
+        File outside=new File(child,"outside");Files.writeString(outside.toPath(),"untouched");
+        try(ModImport.Session session=new ModImport.Session(s.root,"hostile",new ModFiles.Cancel(),progress)){
+          File payload=new File(session.raw,"romfs/file");trap(payload,outside,symbolic);
+          try{session.add("romfs/file",new ByteArrayInputStream(new byte[]{1}));throw new AssertionError("payload overwrote linked entry");}catch(ModFiles.Invalid expected){}
+        }
+        try(ModPackage p=pack(s,"manifest",new String[][]{{"romfs/file","new"}})){
+          File manifest=new File(p.session.staging,p.candidates.get(0).mod.id+"/base/romfs/manifest.tsv");
+          traps(manifest,outside,symbolic);trap(manifest,outside,symbolic);
+          p.prepare(new ModFiles.Cancel(),progress);require(Files.readString(manifest.toPath()).contains("file\t3\t"),"manifest not safely published");
+        }
+        try(ModImport.Session session=new ModImport.Session(s.root,"zip",new ModFiles.Cancel(),progress)){
+          File archive=new File(session.staging,"source.zip");traps(archive,outside,symbolic);trap(archive,outside,symbolic);
+          ByteArrayOutputStream bytes=new ByteArrayOutputStream();
+          try(java.util.zip.ZipOutputStream zip=new java.util.zip.ZipOutputStream(bytes)){zip.putNextEntry(new java.util.zip.ZipEntry("romfs/file"));zip.write(new byte[]{1});zip.closeEntry();}
+          ModImport.addZip(session,new ByteArrayInputStream(bytes.toByteArray()));require(session.files.size()==1,"safe archive publication lost payload");
+        }
+        File legacy=new File(s.root,"romfs/old");legacy.getParentFile().mkdirs();Files.writeString(legacy.toPath(),"old");
+        trap(new File(child,"mods/.migration-moves.tsv"),outside,symbolic);
+        try{s.migrate(new ModFiles.Cancel(),progress);throw new AssertionError("migration appended through planted log");}catch(IOException expected){}
+        require(Files.readString(legacy.toPath()).equals("old")&&Files.readString(outside.toPath()).equals("untouched"),"write helper followed planted alias");
+      }break;
+    }
+    case "adopt-bound": {
+      File inbox=new File(game,"inbox");inbox.mkdirs();String oldest=null;
+      for(int i=0;i<516;i++){
+        File source=new File(inbox,String.format("source-%04d",i)),payload=new File(source,"romfs/file");payload.getParentFile().mkdirs();Files.writeString(payload.toPath(),"x");
+        ModStore.Mod installed=adopt(store,source,inbox);
+        if(i==0)oldest=source.getCanonicalPath();else store.delete(installed);
+        Map<String,Map<String,Object>> records=store.adoptedSources();
+        require(records.size()<=512&&new File(store.privateDir,"mods/adopted-sources.json").length()<=ModFiles.JSON_LIMIT,"adopt/remove cycles grew unbounded history");
+      }
+      Map<String,Map<String,Object>> records=store.adoptedSources();require(records.size()==512&&!records.containsKey(oldest),"oldest record not evicted");
+      List<ModScan.Folder> found=ModScan.scan(store,inbox,new ModFiles.Cancel()).folders;
+      ModScan.Folder old=found.stream().filter(f->f.directory.equals(new File(inbox,"source-0000"))).findFirst().orElseThrow();
+      require(!old.changed&&old.importedBefore,"evicted source was suppressed or lost installed provenance");
+      ModScan.Folder removed=found.stream().filter(f->f.directory.getName().equals("source-0001")).findFirst().orElseThrow();
+      require(!removed.changed&&!removed.importedBefore,"evicted deleted mod still marked imported");
+      String survivingOldest=records.keySet().iterator().next(),vanished=new ArrayList<>(records.keySet()).get(100);ModFiles.delete(new File(vanished));
+      File next=new File(inbox,"source-0516"),payload=new File(next,"romfs/file");payload.getParentFile().mkdirs();Files.writeString(payload.toPath(),"x");
+      store.delete(adopt(store,next,inbox));records=store.adoptedSources();
+      require(records.size()==512&&!records.containsKey(vanished)&&records.containsKey(survivingOldest),"vanished record did not prune before oldest");
+      require(new File(store.privateDir,"mods").list().length==1&&!new File(store.root,".adopted-sources").exists(),"adoption history escaped its single private file");break;
+    }
+    case "adopt-migration": {
+      for(boolean fail:List.of(false,true)){
+        File child=new File(game,fail?"rollback":"success");base(child);ModStore s=new ModStore(child,new File(child,"private"),api);
+        File source=source(s);adopt(s,source,null);Map<String,String> before=snapshot(source);
+        File legacy=new File(s.root,"romfs/legacy");legacy.getParentFile().mkdirs();Files.writeString(legacy.toPath(),"legacy");
+        ModFiles.Cancel token=new ModFiles.Cancel();
+        try{s.migrate(token,(label,b,f,d)->{if(fail&&label.equals("Checking legacy files"))token.cancel();});require(!fail,"migration failure not injected");}
+        catch(ModFiles.Invalid expected){require(fail&&expected.code.equals("cancelled"),"unexpected migration error");}
+        ModStore reopened=new ModStore(child,s.privateDir,api);reopened.recover();
+        require(snapshot(source).equals(before)&&ModScan.scan(reopened,null,new ModFiles.Cancel()).folders.isEmpty(),"migration re-offered or changed adopted original");
+        require(reopened.load().size()==(fail?1:2)&&reopened.legacy()==fail,"migration result/rollback incorrect");
+      }break;
+    }
+    case "adopt-upgrade": {
+      File source=source(store);adopt(store,source,null);Map<String,Object> record=store.adoptedSources().get(source.getCanonicalPath());
+      ModFiles.delete(new File(store.privateDir,"mods/adopted-sources.json"));
+      File old=new File(store.root,".adopted-sources/"+ModFiles.sha(source.getCanonicalPath())+".json"),outside=new File(game,"outside");Files.writeString(outside.toPath(),"untouched");
+      ModFiles.atomic(old,ModFiles.json(record));traps(old,outside,true);trap(new File(old.getParentFile(),"hardlink.json.tmp"),outside,false);
+      require(ModScan.scan(store,null,new ModFiles.Cancel()).folders.isEmpty()&&!new File(store.root,".adopted-sources").exists()&&new File(store.privateDir,"mods/adopted-sources.json").isFile()&&Files.readString(outside.toPath()).equals("untouched"),"game-folder history did not upgrade privately without following old temp links");break;
+    }
     case "scan": {
       File inbox=new File(game,"inbox");inbox.mkdirs();
       for(String name:List.of("valid","wrapped","choices","extended","invalid"))new File(store.root,name).mkdirs();
@@ -143,7 +238,7 @@ public class ModStoreProbe {
     }
     case "adopt-links": {
       for(boolean symbolic:List.of(true,false)){
-        File child=new File(game,symbolic?"symlink":"hardlink");base(child);ModStore s=new ModStore(child,api);File source=source(s);
+        File child=new File(game,symbolic?"symlink":"hardlink");base(child);ModStore s=new ModStore(child,new File(child,"private"),api);File source=source(s);
         File outside=new File(child,"outside");Files.writeString(outside.toPath(),"outside must not be truncated");
         Path trap=new File(source,".totk-adopted.tmp").toPath();
         if(symbolic)Files.createSymbolicLink(trap,outside.toPath());else Files.createLink(trap,outside.toPath());
@@ -180,7 +275,7 @@ public class ModStoreProbe {
         store.recover();require(events.poll()==null,"adoption wrote into or removed the source");
       }
       require(snapshot(source).equals(before),"source is not byte/entry/metadata identical after adoption");
-      require(ModScan.scan(new ModStore(game,api),null,new ModFiles.Cancel()).folders.isEmpty(),"unchanged source re-offered");
+      require(ModScan.scan(new ModStore(game,store.privateDir,api),null,new ModFiles.Cancel()).folders.isEmpty(),"unchanged source re-offered");
       if(args[0].equals("adopt-persist-seed"))break;
       Files.writeString(new File(source,"notes.txt").toPath(),"notes changed");
       List<ModScan.Folder> changed=ModScan.scan(store,null,new ModFiles.Cancel()).folders;
@@ -190,7 +285,7 @@ public class ModStoreProbe {
       List<ModStore.Mod> all=store.load();all.get(0).data.put("enabled",false);store.save(all);
       require(ModScan.scan(store,null,new ModFiles.Cancel()).folders.isEmpty(),"saving older provenance reverted the source record");
       for(ModStore.Mod mod:store.load())store.delete(mod);
-      require(ModScan.scan(new ModStore(game,api),null,new ModFiles.Cancel()).folders.isEmpty(),"deleting mods forgot their unchanged original");
+      require(ModScan.scan(new ModStore(game,store.privateDir,api),null,new ModFiles.Cancel()).folders.isEmpty(),"deleting mods forgot their unchanged original");
       File held=new File(store.root,".held-original");Files.move(source.toPath(),held.toPath());source(store);
       changed=ModScan.scan(store,null,new ModFiles.Cancel()).folders;
       require(changed.size()==1&&changed.get(0).changed,"replacement directory identity not re-offered");break;
@@ -199,11 +294,11 @@ public class ModStoreProbe {
       File source=new File(store.root,"hand placed");Map<String,String> before=snapshot(source);
       store.recover();require(store.load().size()==1&&ModScan.scan(store,null,new ModFiles.Cancel()).folders.isEmpty(),"fresh process forgot adopted source");
       store.delete(store.load().get(0));store.recover();
-      require(ModScan.scan(new ModStore(game,api),null,new ModFiles.Cancel()).folders.isEmpty()&&snapshot(source).equals(before),"fresh process/delete forgot or mutated source");break;
+      require(ModScan.scan(new ModStore(game,store.privateDir,api),null,new ModFiles.Cancel()).folders.isEmpty()&&snapshot(source).equals(before),"fresh process/delete forgot or mutated source");break;
     }
     case "adopt-files-only-interruptions": {
       for(int phase=0;phase<8;phase++){
-        File child=new File(game,"phase"+phase);base(child);ModStore s=new ModStore(child,api);
+        File child=new File(game,"phase"+phase);base(child);ModStore s=new ModStore(child,new File(child,"private"),api);
         File source=new File(s.root,"source"),payload=new File(source,"romfslite/Pack/original");payload.getParentFile().mkdirs();Files.writeString(payload.toPath(),"replacement");
         File patch=new File(source,"exefs/a.ips");patch.getParentFile().mkdirs();Files.writeString(patch.toPath(),"PATCH");Files.writeString(new File(source,"notes.txt").toPath(),"notes");
         Object inode=Files.getAttribute(payload.toPath(),"unix:ino");ModScan.Folder folder=ModScan.scan(s,null,new ModFiles.Cancel()).folders.get(0);
@@ -330,7 +425,7 @@ public class ModStoreProbe {
     }
     case "multi-journal": {
       for(int phase=0;phase<4;phase++) {
-        File child=new File(game,"phase"+phase);base(child);ModStore s=new ModStore(child,api);ModStore.Mod a=install(s,"A"),b=install(s,"B");
+        File child=new File(game,"phase"+phase);base(child);ModStore s=new ModStore(child,new File(child,"private"),api);ModStore.Mod a=install(s,"A"),b=install(s,"B");
         List<ModStore.Mod> changed=new ArrayList<>();for(ModStore.Mod original:List.of(a,b)){ModStore.Mod mod=original.copy();mod.data.put("name",mod.name()+" updated");mod.data.put("revision",2L);changed.add(mod);cloneTree(new File(s.root,mod.id),new File(s.root,".installing-"+mod.id));}
         if(phase>=1)ModFiles.move(new File(s.root,a.id),new File(s.root,".old-"+a.id));
         if(phase>=2)ModFiles.move(new File(s.root,".installing-"+a.id),new File(s.root,a.id));
@@ -341,7 +436,7 @@ public class ModStoreProbe {
     }
     case "migration-rollback": {
       for(int phase=0;phase<5;phase++){
-        File child=new File(game,"phase"+phase);base(child);ModStore s=new ModStore(child,api);File legacy=new File(s.root,"romfs/file");legacy.getParentFile().mkdirs();Files.writeString(legacy.toPath(),"legacy");
+        File child=new File(game,"phase"+phase);base(child);ModStore s=new ModStore(child,new File(child,"private"),api);File legacy=new File(s.root,"romfs/file");legacy.getParentFile().mkdirs();Files.writeString(legacy.toPath(),"legacy");
         String token=ModFiles.newId(),backup="v143.migrating-"+token,id=ModFiles.newId(),stage="v143/.installing-"+ModFiles.newId();
         ModFiles.atomic(new File(child,"mods/.migration.json"),ModFiles.json(ModFiles.map("backup",backup,"committed",false,"managed",List.of())));ModFiles.move(s.root,new File(s.root.getParentFile(),backup));ModFiles.mkdir(s.root);
         String[][] moves={{backup+"/romfs/file",stage+"/raw/romfs/file"},{stage+"/raw/romfs/file",stage+"/"+id+"/base/romfs/file"},{stage+"/"+id,"v143/.installing-"+id},{"v143/.installing-"+id,"v143/"+id}};StringBuilder log=new StringBuilder();
@@ -351,7 +446,7 @@ public class ModStoreProbe {
     }
     case "cleanup-pending": {
       ModStore.Mod mod=install(store,"live");File deleting=new File(store.root,".deleting-"+ModFiles.newId()),old=new File(store.root,".old-"+mod.id);deleting.mkdirs();old.mkdirs();Files.writeString(new File(deleting,"retained").toPath(),"bytes");
-      require(new ModStore(game,api).cleanupPending().equals(new TreeSet<>(List.of(deleting.getName(),old.getName())).stream().toList()),"retained cleanup rows disappeared across reopening");require(store.load().size()==1&&!store.plan(store.load(),false).contains(".deleting"),"retained cleanup activated");
+      require(new ModStore(game,store.privateDir,api).cleanupPending().equals(new TreeSet<>(List.of(deleting.getName(),old.getName())).stream().toList()),"retained cleanup rows disappeared across reopening");require(store.load().size()==1&&!store.plan(store.load(),false).contains(".deleting"),"retained cleanup activated");
       store.recover();require(store.cleanupPending().isEmpty()&&store.load().size()==1,"cleanup retry resurrected/retained removed content");break;
     }
     case "launch": {
@@ -404,7 +499,7 @@ public class ModStoreProbe {
           return ModFiles.map("ok",!blocked,"errors",blocked?List.of(ModFiles.map("code","romfs_builtin","modId",id,"file","UI/LayoutArchive/Common.Product.140","owner","native UI layout","message","TOTK_ROMFS_PATCHES conflicts")):List.of(),"warnings",List.of());
         }
       };
-      ModStore selected=new ModStore(game,settingsApi);ModStore.Mod mod=install(selected,"Xbox UI");
+      ModStore selected=new ModStore(game,store.privateDir,settingsApi);ModStore.Mod mod=install(selected,"Xbox UI");
       selected.publish(false,new ModFiles.Cancel(),progress);File active=new File(selected.root,"active.txt");String before=Files.readString(active.toPath());
       Files.writeString(new File(game,"totk.env").toPath(),"TOTK_ROMFS_PATCHES=wide-ui\n");
       try{selected.publish(false,new ModFiles.Cancel(),progress);throw new AssertionError("changed setting reused old validation");}
@@ -419,7 +514,7 @@ public class ModStoreProbe {
           return ModFiles.map("ok",!blocked,"safety",prepared==0?"missing":"ok","errors",blocked?List.of(ModFiles.map("code","safety_missing")):List.of());
         }
       };
-      ModStore safetyStore=new ModStore(game,missing);
+      ModStore safetyStore=new ModStore(game,store.privateDir,missing);
       install(safetyStore,"files");safetyStore.publish(false,new ModFiles.Cancel(),progress);
       require(missing.prepared==0,"RomFS-only import/start required original setup picks");
       try(ModPackage p=pack(safetyStore,"code",new String[][]{{"exefs/"+"a".repeat(64)+".ips","PATCH"}})) {require(Boolean.TRUE.equals(p.preflight(new ModFiles.Cancel(),progress).get("ok")),"code preparation refused");p.install(new ModFiles.Cancel(),progress,false);}
@@ -437,7 +532,7 @@ public class ModStoreProbe {
       require(Files.getAttribute(new File(store.root,store.load().get(0).id+"/base/romfs/added").toPath(),"unix:ino").equals(inode),"same-filesystem migration recopied payload");
       File attachment=Arrays.stream(store.root.getParentFile().listFiles()).filter(f->f.getName().startsWith("legacy-attachments-")).findFirst().orElseThrow();require(new File(attachment,"notes/deep/keep.txt").isFile()&&!new File(attachment,"romfs/added").exists(),"attachments lost unrelated tree or retained payload alias");
       require(Arrays.stream(store.root.getParentFile().listFiles()).anyMatch(f->f.getName().startsWith("legacy-attachments-")&&new File(f,"readme.txt").isFile()),"unrelated attachment lost");
-      File flat=new File(game,"flat"); base(flat); ModStore fs=new ModStore(flat,api); fs.root.mkdirs();
+      File flat=new File(game,"flat"); base(flat); ModStore fs=new ModStore(flat,new File(flat,"private"),api); fs.root.mkdirs();
       Files.writeString(new File(fs.root,"added").toPath(),"flat");
       Files.writeString(new File(fs.root,"manifest.tsv").toPath(),"added\t4\t"+ModFiles.sha("flat")+"\t-\n");
       fs.migrate(new ModFiles.Cancel(),progress); require(fs.load().size()==1&&!fs.legacy(),"flat legacy migration");
@@ -490,6 +585,21 @@ class ModStoreTests(unittest.TestCase):
                                         capture_output=True, text=True, timeout=15)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn('passed ' + mode, result.stdout)
+
+
+    def test_atomic_targets_and_write_helpers_reject_planted_links(self):
+        for mode in ('atomic-links', 'helper-links'):
+            with self.subTest(mode=mode):
+                result = subprocess.run(['java', *JAVA_FLAGS, '-cp', str(self.classes), 'com.aure.totk.setup.ModStoreProbe', mode,
+                                         tempfile.mkdtemp(dir=self.work)], capture_output=True, text=True, timeout=15)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_adoption_retention_and_migration(self):
+        for mode in ('adopt-bound', 'adopt-migration', 'adopt-upgrade'):
+            with self.subTest(mode=mode):
+                result = subprocess.run(['java', *JAVA_FLAGS, '-cp', str(self.classes), 'com.aure.totk.setup.ModStoreProbe', mode,
+                                         tempfile.mkdtemp(dir=self.work)], capture_output=True, text=True, timeout=45)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_adoption_never_mutates_sources_and_tracks_changes(self):
         for mode in ('adopt-links', 'adopt-state'):

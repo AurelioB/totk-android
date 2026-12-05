@@ -47,7 +47,7 @@ public class ModManagerProbe {
  static void flush()throws Exception{ModLaunch.QUEUE.submit(()->{}).get(10,TimeUnit.SECONDS);require(!ModManager.busy,"operation remained busy");}
  public static void main(String[] args)throws Exception {
   File game=new File(args[1]);ModStoreProbe.base(game);File files=new File(game,"private");files.mkdirs();Context c=new Context(game,files);
-  ModStoreProbe.Api api=new ModStoreProbe.Api();ModManager.nativeApi=api;ModStore store=new ModStore(game,api);ModStore.Mod old=ModStoreProbe.install(store,"existing");
+  ModStoreProbe.Api api=new ModStoreProbe.Api();ModManager.nativeApi=api;ModStore store=new ModStore(game,files,api);ModStore.Mod old=ModStoreProbe.install(store,"existing");
   try {
    if(args[0].equals("scan-limit")){
     for(int i=256;i>=0;i--){File f=new File(store.root,String.format("drop-%03d/romfs/file",i));f.getParentFile().mkdirs();java.nio.file.Files.writeString(f.toPath(),"new");}

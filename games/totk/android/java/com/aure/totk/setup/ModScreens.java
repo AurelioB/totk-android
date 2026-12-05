@@ -177,18 +177,18 @@ final class ModScreens {
             Runnable review = () -> {
                 if (ModManager.pending()) { host.page(ModManager.busy ? Page.PROGRESS : Page.PREVIEW); return; }
                 host.choice(Strings.MODS_SCAN, folder.directory.getPath() + "\n"
-                                + (folder.changed ? Strings.MODS_SOURCE_CHANGED + "\n" : "") + Strings.MODS_ADOPT_HINT,
+                                + (folder.changed ? Strings.MODS_SOURCE_CHANGED + "\n" : folder.importedBefore ? Strings.MODS_IMPORTED_BEFORE + "\n" : "") + Strings.MODS_ADOPT_HINT,
                         new Object[]{"mods:adopt:confirm", Strings.MODS_REVIEW, Strings.MODS_ADOPT_HINT, false, (Runnable) () -> {
                             reviewedWarnings = false; filesOnly = false; pageOffsets.clear(); expandedGroups.clear();
                             work(() -> ModManager.adopt(activity, folder, true));
                         }});
             };
             Widgets.Row found = row(body, "mods:found:" + i, folder.directory.getName(), folder.directory.getPath()
-                    + "\n" + (folder.changed ? Strings.MODS_SOURCE_CHANGED + "\n" : "") + Strings.MODS_REVIEW, review);
+                    + "\n" + (folder.changed ? Strings.MODS_SOURCE_CHANGED + "\n" : folder.importedBefore ? Strings.MODS_IMPORTED_BEFORE + "\n" : "") + Strings.MODS_REVIEW, review);
             guarded(found, review);
         }
         row(body, "mods:order", Strings.MODS_ORDER, Strings.MODS_ORDER_HINT, this::editOrder);
-        ModStore store = new ModStore(StorageLocation.gameDir(activity), new ModNative(activity));
+        ModStore store = new ModStore(StorageLocation.gameDir(activity), activity.getFilesDir(), new ModNative(activity));
         if (store.legacy()) {
             Runnable confirm = () -> host.choice(Strings.MODS_LEGACY, Strings.MODS_LEGACY_BODY,
                     new Object[]{"mods:migrate", Strings.MODS_MIGRATE, Strings.MODS_NEXT, false, (Runnable) () -> work(() -> ModManager.migrate(activity))});

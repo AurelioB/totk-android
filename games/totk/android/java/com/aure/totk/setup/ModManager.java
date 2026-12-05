@@ -58,7 +58,7 @@ final class ModManager {
             String failed = null;
             try {
                 ModLaunch.Storage identity = new ModLaunch.Storage(game);
-                ModStore store = new ModStore(game, nativeApi == null ? new ModNative(context) : nativeApi);
+                ModStore store = new ModStore(game, context.getFilesDir(), nativeApi == null ? new ModNative(context) : nativeApi);
                 ModLaunch.Gate gate = () -> {
                     identity.check(StorageLocation.gameDir(context));
                     if (SetupService.status.running) throw new IOException("Finish preparing or moving the game first");
@@ -192,7 +192,7 @@ final class ModManager {
             Map<String, Object> result;
             try {
                 ModLaunch.Storage identity = new ModLaunch.Storage(game);
-                ModStore store = new ModStore(game, nativeApi == null ? new ModNative(context) : nativeApi);
+                ModStore store = new ModStore(game, context.getFilesDir(), nativeApi == null ? new ModNative(context) : nativeApi);
                 result = ModLaunch.locked(context.getFilesDir(), () -> {
                     identity.check(StorageLocation.gameDir(context));
                     if (SetupService.status.running || !InstallState.gameState(context).free()) throw new IOException("Close the game before checking draft conflicts");

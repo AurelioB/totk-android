@@ -45,9 +45,10 @@ final class ModStore {
             data.put("chosenOptions", selected); List<Object> patches = new ArrayList<>(); for (Object p : patches()) { Map<String, Object> patch = ModFiles.object(p); if (Boolean.TRUE.equals(patch.get("defaultSelected"))) patches.add(patch.get("path")); } data.put("chosenPatches", patches);
         }
     }
-    final File game, root;
+    final File game, root, privateDir;
     final Native nativeApi;
-    ModStore(File game, Native nativeApi) { this.game = game; root = new File(game, "mods/v143"); this.nativeApi = nativeApi; }
+    private java.nio.channels.FileChannel migrationLog;
+    ModStore(File game, File privateDir, Native nativeApi) { this.game = game; this.privateDir = privateDir; root = new File(game, "mods/v143"); this.nativeApi = nativeApi; }
     List<Mod> load() throws IOException {
         List<Mod> mods = new ArrayList<>(); if (!root.exists()) return mods;
         if (new File(root, ".transaction.json").exists()) throw new ModFiles.Invalid("recovery", "Finish the catalog journal before reading desired mod state");
@@ -123,16 +124,49 @@ final class ModStore {
         if (choices) mod.roots();
     }
     private static void digest(String s) throws IOException { if (!s.matches("[0-9a-f]{64}")) throw new ModFiles.Invalid("metadata", "Invalid digest"); }
-    /** Catalog-owned provenance outlives replacement/deletion of an imported mod. Never stored in the source. */
-    Map<String, Object> adoptedSource(String source) throws IOException {
-        File file = adoptionFile(source);
-        return file.exists() ? ModFiles.read(file) : null;
+    static final int MAX_ADOPTED_SOURCES = 512;
+    private File adoptionFile() throws IOException { return ModFiles.child(privateDir, "mods/adopted-sources.json"); }
+    /** Oldest first, at most 512 records / 1 MiB. Prune vanished paths before evicting the oldest.
+     * Evicted paths are new sources again; installed provenance supplies only an "imported before" note. */
+    Map<String, Map<String, Object>> adoptedSources() throws IOException {
+        File file = adoptionFile(); Map<String, Map<String, Object>> states = new LinkedHashMap<>();
+        if (file.exists()) for (Object value : ModFiles.list(ModFiles.read(file).get("records"))) {
+            Map<String, Object> state = ModFiles.object(value);
+            states.put(ModFiles.string(state, "source"), state);
+        }
+        // Upgrade the previous game-folder records once, retaining the newest bounded subset.
+        File legacy = ModFiles.child(root, ".adopted-sources"); boolean upgrade = legacy.exists();
+        if (upgrade) {
+            Comparator<File> order = Comparator.comparingLong(File::lastModified).thenComparing(File::getName, ModFiles.UTF8);
+            PriorityQueue<Map.Entry<File, Map<String, Object>>> newest = new PriorityQueue<>((a, b) -> order.compare(a.getKey(), b.getKey()));
+            try (DirectoryStream<Path> entries = Files.newDirectoryStream(legacy.toPath(), "*.json")) {
+                for (Path path : entries) {
+                    if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) continue;
+                    Map<String, Object> state = ModFiles.read(path.toFile());
+                    if (Files.notExists(Path.of(ModFiles.string(state, "source")), LinkOption.NOFOLLOW_LINKS)) continue;
+                    newest.add(new AbstractMap.SimpleImmutableEntry<>(path.toFile(), state)); if (newest.size() > MAX_ADOPTED_SOURCES) newest.poll();
+                }
+            }
+            List<Map.Entry<File, Map<String, Object>>> ordered = new ArrayList<>(newest); ordered.sort((a, b) -> order.compare(a.getKey(), b.getKey()));
+            for (Map.Entry<File, Map<String, Object>> old : ordered) { Map<String, Object> state = old.getValue(); states.putIfAbsent(ModFiles.string(state, "source"), state); }
+        }
+        boolean pruned = states.entrySet().removeIf(entry -> Files.notExists(Path.of(entry.getKey()), LinkOption.NOFOLLOW_LINKS));
+        if (upgrade || pruned) writeAdoptions(states);
+        if (upgrade) { ModFiles.delete(legacy); ModFiles.syncDir(root); }
+        return states;
     }
-    private File adoptionFile(String source) throws IOException {
-        return ModFiles.child(root, ".adopted-sources/" + ModFiles.sha(source) + ".json");
+    private void writeAdoptions(Map<String, Map<String, Object>> states) throws IOException {
+        // Account for UTF-8/JSON escaping too: unusually long source paths must not grow the file.
+        int bytes = 0; Map<String, Integer> sizes = new HashMap<>();
+        for (Map.Entry<String, Map<String, Object>> entry : states.entrySet()) {
+            int size = ModFiles.json(entry.getValue()).getBytes(StandardCharsets.UTF_8).length + 1; sizes.put(entry.getKey(), size); bytes += size;
+        }
+        Iterator<String> oldest = states.keySet().iterator();
+        while (states.size() > MAX_ADOPTED_SOURCES || bytes + 32 > ModFiles.JSON_LIMIT) { String source = oldest.next(); bytes -= sizes.get(source); oldest.remove(); }
+        ModFiles.atomic(adoptionFile(), ModFiles.json(ModFiles.map("schema", 1L, "records", new ArrayList<>(states.values()))));
     }
     private void recordAdoptions(List<Object> records, List<Object> installs) throws IOException {
-        Set<String> recorded = new HashSet<>();
+        Map<String, Map<String, Object>> states = null; Set<String> recorded = new HashSet<>(); boolean changed = false;
         for (Object value : records) {
             if (!installs.contains(ModFiles.object(value).get("id"))) continue;
             Object adoption = ModFiles.object(ModFiles.object(value).get("source")).get("adoption");
@@ -140,9 +174,11 @@ final class ModStore {
             Map<String, Object> state = ModFiles.object(adoption); String source = ModFiles.string(state, "source");
             if (!recorded.add(source)) continue;
             ModFiles.string(state, "identity"); ModFiles.string(state, "summary");
-            String text = ModFiles.json(state); Map<String, Object> previous = adoptedSource(source);
-            if (previous == null || !ModFiles.json(previous).equals(text)) ModFiles.atomic(adoptionFile(source), text);
+            if (states == null) states = adoptedSources();
+            Map<String, Object> previous = states.get(source);
+            if (previous == null || !ModFiles.json(previous).equals(ModFiles.json(state))) { states.remove(source); states.put(source, state); changed = true; }
         }
+        if (changed) writeAdoptions(states);
     }
     /** A complete committed journal is the roll-forward decision, including multi-mod installs/reorders. */
     void transaction(List<Mod> changed, List<String> installs) throws IOException {
@@ -340,14 +376,15 @@ final class ModStore {
             // A copy is the exceptional path, never a hardlink alias. Force the bytes before any commit.
             if (sourceNode == null) Files.copy(anchored.toPath(), to.toPath(), LinkOption.NOFOLLOW_LINKS);
             else Files.copy(Path.of(sourceNode.path()), to.toPath());
-            try (java.nio.channels.FileChannel channel = java.nio.channels.FileChannel.open(to.toPath(), StandardOpenOption.WRITE)) { channel.force(true); }
+            try (java.nio.channels.FileChannel channel = java.nio.channels.FileChannel.open(to.toPath(), StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) { channel.force(true); }
             ModFiles.syncDir(to.getParentFile()); return false;
         }
     }
     private void appendMigrationMove(String source, String target) throws IOException {
-        ModFiles.path(source); ModFiles.path(target); File file = migrationMoves(); boolean created = !file.exists();
-        try (FileOutputStream log = new FileOutputStream(file, true)) { log.write((source + "\t" + target + "\n").getBytes(StandardCharsets.UTF_8)); log.getFD().sync(); }
-        if (created) ModFiles.syncDir(file.getParentFile());
+        ModFiles.path(source); ModFiles.path(target);
+        java.nio.ByteBuffer bytes = java.nio.ByteBuffer.wrap((source + "\t" + target + "\n").getBytes(StandardCharsets.UTF_8));
+        while (bytes.hasRemaining()) migrationLog.write(bytes);
+        migrationLog.force(true);
     }
     private void restoreMigrationMove(byte[] reversed, int size) throws IOException {
         if (size == 0) return;
@@ -382,11 +419,17 @@ final class ModStore {
         // Resolve the already-selected game location's platform aliases before anchoring legacy source descriptors.
         // Untrusted descendants still go through component-wise no-follow traversal.
         File canonical = game.getCanonicalFile();
-        if (!canonical.equals(game.getAbsoluteFile())) { new ModStore(canonical, nativeApi).migrate(cancel, progress); return; }
+        if (!canonical.equals(game.getAbsoluteFile())) { new ModStore(canonical, privateDir, nativeApi).migrate(cancel, progress); return; }
         List<String> managed = new ArrayList<>(); for (Mod mod : load()) if (new File(root, mod.id + "/mod.json").isFile()) managed.add(mod.id);
         ModScan.Result scan = ModScan.scan(this, null, cancel);
         if (scan.more) throw new ModFiles.Invalid("too_many", "Review hand-placed folders before migrating legacy mods");
         List<String> loose = new ArrayList<>(); for (ModScan.Folder folder : scan.folders) if (folder.problem.isEmpty()) loose.add(folder.directory.getName());
+        for (String source : adoptedSources().keySet()) {
+            File dir = new File(source);
+            if (root.equals(dir.getParentFile()) && dir.isDirectory() && !ModScan.managed(dir) && !loose.contains(dir.getName())) loose.add(dir.getName());
+        }
+        try (java.nio.channels.FileChannel log = java.nio.channels.FileChannel.open(migrationMoves().toPath(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
+        migrationLog = log; ModFiles.syncDir(migrationMoves().getParentFile());
         String token = ModFiles.newId(); File backup = new File(root.getParentFile(), "v143.migrating-" + token);
         List<String> imported = new ArrayList<>();
         ModFiles.atomic(migrationJournal(), ModFiles.json(ModFiles.map("backup", backup.getName(), "committed", false, "managed", managed, "loose", loose)));
@@ -414,11 +457,15 @@ final class ModStore {
             };
             discovery.install(cancel, progress, false);
             session.retained = false;
-        } catch (IOException | RuntimeException failed) { recoverMigration(); throw failed; }
+        }
         ModFiles.atomic(migrationJournal(), ModFiles.json(ModFiles.map("backup", backup.getName(), "committed", true, "managed", managed, "loose", loose, "imported", imported))); recoverMigration();
+        } catch (IOException | RuntimeException failed) { recoverMigration(); throw failed; }
+        finally { migrationLog = null; }
     }
     private void recoverMigration() throws IOException {
-        File file = migrationJournal(); if (!file.exists()) return; Map<String, Object> j = ModFiles.read(file); String name = ModFiles.string(j, "backup");
+        File file = migrationJournal();
+        if (!file.exists()) { if (Files.deleteIfExists(migrationMoves().toPath())) ModFiles.syncDir(file.getParentFile()); return; }
+        Map<String, Object> j = ModFiles.read(file); String name = ModFiles.string(j, "backup");
         if (!name.matches("v143\\.migrating-[a-z0-9-]{36}")) throw new IOException("Invalid migration journal"); File backup = new File(root.getParentFile(), name);
         if (Boolean.TRUE.equals(j.get("committed"))) {
             // Retain unrelated legacy attachments for export/removal, outside the active version directory.

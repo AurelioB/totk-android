@@ -31,7 +31,7 @@ class StorageLocation {static File game;static boolean available(Object c){retur
 class ModFiles {static class Cancel{}}
 class ModManager {static boolean pending(){throw new AssertionError("resume entered mod gate");}}
 class ModNative {ModNative(Object c){throw new AssertionError("resume created native mod API");}}
-class ModStore {ModStore(File f,ModNative n){throw new AssertionError("resume opened catalog");}}
+class ModStore {ModStore(File f,File p,ModNative n){throw new AssertionError("resume opened catalog");}}
 class ModLaunch {
  static final Executor QUEUE=r->{throw new AssertionError("resume queued mod work");};interface Gate{void check()throws IOException;}interface Progress{void update(String p,long b,int n,String d);}
  static class Storage{File path;Storage(File f){throw new AssertionError("resume prepared launch storage");}void check(File f){}}

@@ -901,7 +901,7 @@ public final class SetupActivity extends Activity implements SetupService.Listen
             String error = null;
             try {
                 ModLaunch.Storage storage = new ModLaunch.Storage(StorageLocation.gameDir(this));
-                ModStore store = new ModStore(storage.path, new ModNative(getApplicationContext()));
+                ModStore store = new ModStore(storage.path, getFilesDir(), new ModNative(getApplicationContext()));
                 ModLaunch.Gate gate = () -> {
                     storage.check(StorageLocation.gameDir(this));
                     if (SetupService.status.running) throw new IOException("Game preparation or moving is in progress");

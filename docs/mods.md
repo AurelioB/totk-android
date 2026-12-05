@@ -132,10 +132,13 @@ failure and interrupted installation leave the originals intact. After importing
 Use the adjacent **Copy path** to locate it. Keep enough free space for both copies until you remove
 the original yourself.
 
-The catalog privately remembers imported source paths, directory device/inode identities, and a
-size/modification-time summary of their top-level entries. An unchanged source is not offered again,
-even after restarting the app or deleting/replacing the installed mod. A changed identity or top-level
-summary offers the folder as new with a note; it does not update the installed copy automatically.
+The app privately remembers imported source paths, directory device/inode identities, and a
+size/modification-time summary of their top-level entries. It retains at most **512 records** in a
+file of at most **1 MiB**, pruning vanished sources first and then the oldest records. A source whose
+record was pruned is offered again as new; if an installed mod still names that path, the found-folder
+row says **Imported before**. Retained unchanged sources are not offered again, even after restarting,
+legacy migration, or deleting/replacing the installed mod. A changed identity or top-level summary
+offers the folder as new with a note; it does not update the installed copy automatically.
 Scanning does not hash payloads or inspect nested file changes: use **Add mod → Folder** and **Replace**
 for edits confined to deeper files. No marker is written into the source.
 Failed imports stay in place with their reason; fix the package and scan again. An existing legacy

@@ -12,10 +12,10 @@ final class ModScan {
     static final class Folder {
         final File directory;
         final String identity;
-        final boolean changed;
+        final boolean changed, importedBefore;
         String problem;
-        Folder(File directory, String problem, boolean changed) throws IOException {
-            this.directory = directory; this.problem = problem; this.changed = changed; identity = key(directory);
+        Folder(File directory, String problem, boolean changed, boolean importedBefore) throws IOException {
+            this.directory = directory; this.problem = problem; this.changed = changed; this.importedBefore = importedBefore; identity = key(directory);
         }
     }
     static final class Result {
@@ -60,6 +60,13 @@ final class ModScan {
         Comparator<File> order = Comparator.comparing(File::getPath, ModFiles.UTF8);
         TreeSet<File> first = new TreeSet<>(order);
         boolean more = false;
+        Map<String, Map<String, Object>> adopted = store.adoptedSources();
+        Set<String> imported = new HashSet<>();
+        for (ModStore.Mod mod : store.load()) {
+            Object source = mod.data.get("source"); if (!(source instanceof Map)) continue;
+            Object state = ModFiles.object(source).get("adoption");
+            if (state instanceof Map) imported.add(ModFiles.string(ModFiles.object(state), "source"));
+        }
         for (File parent : inbox == null ? List.of(store.root) : List.of(store.root, inbox)) {
             if (!parent.exists()) continue;
             key(parent);
@@ -78,7 +85,7 @@ final class ModScan {
                     cancel.check(); File dir = child.toFile();
                     if (managed(dir) || parent.equals(store.root) && (dir.getName().equals("romfs") || dir.getName().equals("exefs") || legacyPaths.contains(dir.getName()))) continue;
                     if (!Files.isDirectory(child, LinkOption.NOFOLLOW_LINKS)) continue;
-                    Map<String, Object> previous = store.adoptedSource(dir.getCanonicalPath());
+                    Map<String, Object> previous = adopted.get(dir.getCanonicalPath());
                     if (previous != null && ModFiles.string(previous, "identity").equals(key(dir))
                             && ModFiles.string(previous, "summary").equals(summary(dir, cancel))) continue;
                     first.add(dir);
@@ -91,7 +98,8 @@ final class ModScan {
             cancel.check(); String problem;
             try { problem = content(dir, cancel, remaining, 0) ? "" : "No romfs, romfslite, exefs or romfs_ext content found"; }
             catch (IOException invalid) { cancel.check(); problem = invalid.getMessage(); }
-            found.add(new Folder(dir, problem, store.adoptedSource(dir.getCanonicalPath()) != null));
+            String path = dir.getCanonicalPath();
+            found.add(new Folder(dir, problem, adopted.containsKey(path), imported.contains(path)));
         }
         return new Result(found, more);
     }
@@ -117,7 +125,7 @@ final class ModScan {
         if (!confirmed) throw new ModFiles.Invalid("review_required", "Confirm the folder before adoption");
         if (!folder.problem.isEmpty()) throw new IOException(folder.problem);
         File source = folder.directory.getCanonicalFile();
-        ModStore canonical = new ModStore(store.game.getCanonicalFile(), store.nativeApi);
+        ModStore canonical = new ModStore(store.game.getCanonicalFile(), store.privateDir, store.nativeApi);
         allowed(canonical, inbox, source);
         if (!folder.identity.equals(key(source))) throw new IOException("The source folder changed; scan again");
         Map<String, Object> state = ModFiles.map("source", source.getPath(), "identity", folder.identity, "summary", summary(source, cancel));
