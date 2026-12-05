@@ -87,6 +87,49 @@ public class ModStoreProbe {
  public static void main(String[] args) throws Exception {
    File game=new File(args[1]); base(game); Api api=new Api(); ModStore store=new ModStore(game,new File(game,"private"),api);
    switch(args[0]) {
+    case "discard-crashes": {
+      int steps=0;
+      for(int point=-1;point<steps;point++){
+        File child=new File(game,"step-"+point);base(child);ModStore s=new ModStore(child,new File(child,"private"),api);
+        ModStore.Mod c=install(s,"delete restore"),d=install(s,"delete preserve");List<ModStore.Mod> mods=partialJournal(s);String a=mods.get(0).id,b=mods.get(1).id;
+        cloneTree(new File(s.root,b),new File(s.root,".old-"+b));Files.writeString(new File(s.root,".old-"+a+"/"+ModFiles.TEMP_PREFIX+"retained").toPath(),"retained metadata");
+        File outside=new File(child,"outside");outside.mkdirs();Files.writeString(new File(outside,"keep").toPath(),"outside");Map<String,String> outsideBefore=snapshot(outside);
+        String tombstone=".deleting-"+ModFiles.newId(),link=".deleting-"+ModFiles.newId();
+        ModFiles.move(new File(s.root,c.id),new File(s.root,tombstone));Files.createSymbolicLink(new File(s.root,link).toPath(),outside.toPath());
+        File journal=new File(s.root,".transaction.json");Map<String,Object> original=ModFiles.read(journal);
+        original.put("deletes",List.of(ModFiles.map("folder",c.id,"tombstone",tombstone),ModFiles.map("folder",d.id,"tombstone",link)));ModFiles.atomic(journal,ModFiles.json(original));
+        String originalText=Files.readString(journal.toPath());Files.writeString(new File(s.root,"active.txt").toPath(),"stale plan");
+        Map<String,Map<String,String>> retained=new LinkedHashMap<>();Map<String,String> destinations=new LinkedHashMap<>();List<String> events=new ArrayList<>();String[] archive={null};final int crash=point;
+        try{
+          s.discardRecovery((phase,bytes,files,detail)->{
+            events.add(detail);
+            if(detail.equals("Journal saved"))try{
+              Map<String,Object> plan=ModFiles.read(journal);archive[0]=ModFiles.string(plan,"archive");
+              for(Object value:ModFiles.list(plan.get("preserve"))){Map<String,Object> row=ModFiles.object(value);String from=ModFiles.string(row,"from");retained.put(from,snapshot(new File(s.root.getParentFile(),from)));destinations.put(from,ModFiles.string(row,"to"));}
+            }catch(IOException failed){throw new UncheckedIOException(failed);}
+            if(events.size()-1==crash)throw new IllegalStateException("injected discard crash");
+          });
+          require(point==-1,"Discard crash was not injected at "+point);
+        }catch(IllegalStateException expected){require(point>=0&&expected.getMessage().equals("injected discard crash"),"unexpected discard failure");}
+        if(point==-1)steps=events.size();
+        ModStore reopened=new ModStore(child,s.privateDir,api);reopened.recover();reopened.recover();
+        require(!journal.exists()&&archive[0]!=null,"discard recovery did not converge at "+point);
+        for(String from:retained.keySet())require(snapshot(new File(s.root.getParentFile(),destinations.get(from))).equals(retained.get(from)),"retained entry lost after discard step "+point+": "+from);
+        require(ModFiles.string(ModFiles.read(new File(s.root.getParentFile(),archive[0])),"original").equals(originalText),"original decision was not retained");
+        require(snapshot(outside).equals(outsideBefore)&&reopened.load().stream().allMatch(m->m.recoveryQuarantined)&&!reopened.plan(reopened.load(),false).contains("\nromfs\t"),"discard recovery lost isolation at "+point);
+        reopened.publish(false,new ModFiles.Cancel(),progress);require(Files.readAllLines(new File(s.root,"active.txt").toPath()).size()==1,"discard recovery did not leave a publishable consistent catalog");
+      }break;
+    }
+    case "discard-large": {
+      partialJournal(store);File journal=new File(store.root,".transaction.json");Map<String,Object> original=ModFiles.read(journal);original.put("padding","\\".repeat(450000));ModFiles.atomic(journal,ModFiles.json(original));
+      String originalText=Files.readString(journal.toPath());
+      try{store.discardRecovery((p,b,f,d)->{throw new IllegalStateException("crash after durable envelope");});throw new AssertionError("large discard crash not injected");}catch(IllegalStateException expected){}
+      require(journal.length()>ModFiles.JSON_LIMIT,"fixture did not exercise an escaped discard envelope");
+      new ModStore(game,store.privateDir,api).recover();
+      File area=Arrays.stream(store.root.getParentFile().listFiles()).filter(f->f.getName().startsWith("discarded-")).findFirst().orElseThrow();
+      Map<String,Object> archive=ModFiles.object(ModFiles.parse(ModFiles.text(new File(area,"journal.json"),8<<20),8<<20));
+      require(!journal.exists()&&ModFiles.string(archive,"original").equals(originalText),"large discard envelope did not recover");break;
+    }
     case "delete-links": {
       ModStore.Mod real=install(store,"real");File outside=new File(game,"outside");outside.mkdirs();Files.writeString(new File(outside,"keep").toPath(),"outside");
       Map<String,String> before=snapshot(outside);
@@ -119,9 +162,10 @@ public class ModStoreProbe {
         store.recover();require(!journal.exists()&&store.load().stream().allMatch(m->m.name().endsWith("recovered")),"Retry failed to complete the committed change");
         ModLaunch.start(store.privateDir,store,false,new ModFiles.Cancel(),progress,()->{},2,42,Runnable::run,(v,n)->require(!v&&n.isEmpty(),"fixed endpoints did not resume normal Play"));
       }else{
-        store.discardRecovery();store.recover();require(!journal.exists()&&store.load().stream().allMatch(m->m.recoveryQuarantined)&&!store.plan(store.load(),false).contains("\nromfs\t"),"Discard activated unfinished changes");
+        store.discardRecovery(progress);store.recover();require(!journal.exists()&&store.load().stream().allMatch(m->m.recoveryQuarantined)&&!store.plan(store.load(),false).contains("\nromfs\t"),"Discard activated unfinished changes");
         ModStore reopened=new ModStore(game,store.privateDir,api);require(reopened.load().stream().allMatch(m->m.recoveryQuarantined)&&!reopened.plan(reopened.load(),false).contains("\nromfs\t"),"discard quarantine did not survive store recreation");
-        require(Arrays.stream(store.root.list()).anyMatch(n->n.startsWith(".discarded-journal-"))&&Arrays.stream(store.root.list()).filter(n->n.startsWith(".discarded-install-")).count()==2,"Discard did not preserve journal/staged bytes");
+        File area=Arrays.stream(store.root.getParentFile().listFiles()).filter(f->f.getName().startsWith("discarded-")).findFirst().orElseThrow();
+        require(new File(area,"journal.json").isFile()&&Arrays.stream(area.list()).filter(n->n.startsWith(".installing-")).count()==2,"Discard did not preserve journal/staged bytes");
         store.revalidate(a,new ModFiles.Cancel(),progress);require(store.plan(store.load(),false).contains("\nromfs\t"+a+"\t")&&!store.plan(store.load(),false).contains("\nromfs\t"+b+"\t"),"validation did not release exactly one affected mod");
         File payload=new File(store.root,b+"/base/romfs/Pack/original");Files.writeString(payload.toPath(),"damaged");
         try{store.revalidate(b,new ModFiles.Cancel(),progress);throw new AssertionError("damaged discarded mod validated");}catch(ModFiles.Invalid expected){}
@@ -804,6 +848,13 @@ class ModStoreTests(unittest.TestCase):
             with self.subTest(mode=mode):
                 result = subprocess.run(['java', *JAVA_FLAGS, '-cp', str(self.classes), 'com.aure.totk.setup.ModStoreProbe', mode,
                                          tempfile.mkdtemp(dir=self.work)], capture_output=True, text=True, timeout=15)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_discard_preservation_survives_every_crash_step(self):
+        for mode in ('discard-crashes', 'discard-large'):
+            with self.subTest(mode=mode):
+                result = subprocess.run(['java', *JAVA_FLAGS, '-cp', str(self.classes), 'com.aure.totk.setup.ModStoreProbe', mode,
+                                         tempfile.mkdtemp(dir=self.work)], capture_output=True, text=True, timeout=45)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_adoption_retention_and_migration(self):

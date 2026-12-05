@@ -225,7 +225,9 @@ are unchanged; the next ordinary start uses them again.
 If an interrupted mod change cannot be finished, Play keeps its recovery record and starts
 **without mods once**, with a notice. Open **Mods** for the failed step and **Retry** after fixing the
 storage/folder problem. **Discard unfinished change** requires confirmation: it preserves the
-unfinished record and staged/backup files aside, and keeps affected mods out of the plan.
+unfinished record and staged/backup files in the game folder's `mods/discarded-<uuid>/`, and keeps
+affected mods out of the plan. Discard is resumable: reopening Mods finishes preserving these files
+before any orphan cleanup.
 Use **Details → Revalidate installed files** to check their metadata, game files and patches before
 they can run again. A failed check leaves the mod quarantined; replace or delete damaged content.
 

@@ -86,7 +86,7 @@ final class ModManager {
     static void retryRecovery(Context context) { load(context); }
     static void discardRecovery(Context context) {
         run(context, "Discarding unfinished mod change", true, null, (store, token, progress) -> {
-            store.discardRecovery(); catalog = store.load(); recoveryError = ""; folders = Collections.emptyList();
+            store.discardRecovery(progress); catalog = store.load(); recoveryError = ""; folders = Collections.emptyList();
             completion = Strings.MODS_RECOVERY_DISCARDED;
         });
     }

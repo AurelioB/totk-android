@@ -9,7 +9,7 @@ final class Strings {
     static final String MODS_BLOCKED = "The mod plan could not be started";
     static final String MODS_RECOVERY = "Mod changes couldn't be finished";
     static final String MODS_RECOVERY_DISCARD = "Discard unfinished change";
-    static final String MODS_RECOVERY_DISCARD_HINT = "Keep staged/backup files aside. Affected mods remain off until their installed files are revalidated.";
+    static final String MODS_RECOVERY_DISCARD_HINT = "Kept files go to the game folder's mods/discarded-<uuid>/. If interrupted, reopening Mods finishes preservation. Affected mods remain off until their installed files are revalidated.";
     static final String MODS_RECOVERY_DISCARDED = "Unfinished change discarded. Mods remain off until revalidated in Details.";
     static final String MODS_REVALIDATE = "Revalidate installed files";
     static final String MODS_REVALIDATE_HINT = "Check all installed game files, patches and metadata before allowing this mod into the plan again.";
