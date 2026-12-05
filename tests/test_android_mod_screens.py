@@ -52,7 +52,7 @@ class ModNative extends ModStoreProbe.Api { ModNative(Object... context) {} }
 class ModManager {
  static boolean busy,ok=true;static long generation,bytes;static int files,deletes,cancels;static String phase="",detail="",message="",focusedId="";static ModPackage preview;
  static List<ModStore.Mod> catalog=new ArrayList<>();static Map<String,Object> diagnostics=new HashMap<>();static ModStore.Mod saved;static List<String> ordered;
- static File inbox;static List<ModScan.Folder> folders=new ArrayList<>();static int adoptions;static void scan(Activity a){loads++;}static void adopt(Activity a,ModScan.Folder f,boolean confirmed){if(confirmed)adoptions++;}
+ static File inbox;static String scanWarning="";static List<ModScan.Folder> folders=new ArrayList<>();static int adoptions;static void scan(Activity a){loads++;}static void adopt(Activity a,ModScan.Folder f,boolean confirmed){if(confirmed)adoptions++;}
  interface Task{void run(ModStore s,ModFiles.Cancel c,ModFiles.Progress p)throws IOException;}
  static boolean pending(){return busy||preview!=null;}static void load(Activity a){loads++;}static void cancel(){cancels++;}static void discard(Activity a){preview=null;}static void importSource(Activity a,Uri u,boolean t){}
  static void prepare(Activity a){}static void install(Activity a,boolean b){}static void save(Activity a,ModStore.Mod m){saved=m;busy=true;}static void order(Activity a,List<String> ids){ordered=ids;busy=true;}
@@ -95,8 +95,11 @@ public class ModScreensProbe {
   Map<String,Object> group=ModFiles.object(mod.groups().get(0));List<Object> options=ModFiles.list(group.get("options"));String gid=(String)group.get("id"),a=(String)ModFiles.object(options.get(0)).get("id"),b=(String)ModFiles.object(options.get(1)).get("id");
   try {
    if(args[0].equals("scan-confirm")){
-    ModManager.inbox=new File(game,"inbox");File source=new File(ModManager.inbox,"drop/romfslite/file");source.getParentFile().mkdirs();java.nio.file.Files.writeString(source.toPath(),"new");
-    ModManager.folders=ModScan.scan(store,ModManager.inbox,new ModFiles.Cancel());
+    ModManager.inbox=new File(game,"inbox");
+    for(int i=256;i>=0;i--){File file=new File(ModManager.inbox,String.format("drop-%03d/romfslite/file",i));file.getParentFile().mkdirs();java.nio.file.Files.writeString(file.toPath(),"new");}
+    ModScan.Result result=ModScan.scan(store,ModManager.inbox,new ModFiles.Cancel());ModManager.folders=result.folders;ModManager.scanWarning=result.warning;
+    File source=new File(ModManager.folders.get(0).directory,"romfslite/file");
+    require(texts(draw(screen,h)).stream().anyMatch(t->t.contains("More folders not shown")),"partial scan warning is not visible");
     click(screen,h,"mods:copy-path");require(h.activity.clipboard.primary.text.equals(ModManager.inbox.getPath()),"copy path differs from inbox");
     click(screen,h,"mods:found:0");require(ModManager.adoptions==0&&source.isFile(),"found row adopted before confirmation");
     h.choose("mods:adopt:confirm");require(ModManager.adoptions==1,"confirmation did not start normal preview");return;

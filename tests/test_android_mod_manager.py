@@ -49,15 +49,25 @@ public class ModManagerProbe {
   File game=new File(args[1]);ModStoreProbe.base(game);File files=new File(game,"private");files.mkdirs();Context c=new Context(game,files);
   ModStoreProbe.Api api=new ModStoreProbe.Api();ModManager.nativeApi=api;ModStore store=new ModStore(game,api);ModStore.Mod old=ModStoreProbe.install(store,"existing");
   try {
-   if(args[0].equals("scan")||args[0].equals("adopt-preflight")){
+   if(args[0].equals("scan-limit")){
+    for(int i=256;i>=0;i--){File f=new File(store.root,String.format("drop-%03d/romfs/file",i));f.getParentFile().mkdirs();java.nio.file.Files.writeString(f.toPath(),"new");}
+    ModManager.load(c);flush();require(ModManager.ok&&ModManager.folders.size()==256&&ModManager.scanWarning.contains("More folders not shown"),"manager lost partial scan results/warning");
+    for(ModScan.Folder folder:ModManager.folders)ModFiles.delete(folder.directory);
+    ModManager.scan(c);flush();require(ModManager.ok&&ModManager.folders.size()==1&&ModManager.scanWarning.isEmpty(),"later manager scan retained stale overflow warning");
+   }else if(args[0].equals("scan")||args[0].equals("adopt-preflight")||args[0].equals("adopt-delete-failure")){
     File source=new File(store.root,"hand placed/romfslite/new");source.getParentFile().mkdirs();java.nio.file.Files.writeString(source.toPath(),"new");
     ModManager.load(c);flush();require(ModManager.folders.size()==1&&source.isFile()&&store.load().size()==1,"open-screen scan adopted or missed folder");
     ModScan.Folder folder=ModManager.folders.get(0);ModManager.adopt(c,folder,false);flush();require(ModManager.preview==null&&source.isFile(),"unconfirmed manager adoption");
     ModManager.adopt(c,folder,true);flush();require(ModManager.preview!=null&&store.load().size()==1,"confirmed source bypassed preview");
+    if(args[0].equals("adopt-delete-failure")){
+     ModManager.preview.close();
+     ModManager.preview=ModScan.adopt(store,folder,ModManager.inbox,true,new ModFiles.Cancel(),ModStoreProbe.progress,dir->{java.nio.file.Files.delete(source.toPath());throw new IOException("partial cleanup");});
+    }
     ModManager.prepare(c);flush();require(ModManager.preview!=null&&ModManager.preview.prepared(),"scanned source missed normal validation");
     if(args[0].equals("adopt-preflight"))api.accept=false;
     ModManager.install(c,false);flush();
-    if(api.accept)require(ModManager.ok&&ModManager.preview==null&&!source.exists()&&store.load().size()==2&&ModManager.folders.isEmpty(),"adoption did not complete catalog/source cutover");
+    if(args[0].equals("adopt-delete-failure"))require(ModManager.ok&&ModManager.preview==null&&store.load().size()==2&&new File(folder.directory,ModScan.MARKER).isFile()&&ModManager.folders.isEmpty()&&ModManager.message.contains("original copy can be deleted"),"cleanup failure was reported as failed install or lost its marked-source warning");
+    else if(api.accept)require(ModManager.ok&&ModManager.preview==null&&!source.exists()&&store.load().size()==2&&ModManager.folders.isEmpty(),"adoption did not complete catalog/source cutover");
     else require(!ModManager.ok&&ModManager.preview==null&&source.isFile()&&!folder.problem.isEmpty()&&store.load().size()==1,"failed validation did not restore/list source");
    }else if(args[0].equals("draft")){
     store.publish(false,new ModFiles.Cancel(),ModStoreProbe.progress);String active=java.nio.file.Files.readString(new File(store.root,"active.txt").toPath());int[] calls={0};
@@ -125,7 +135,7 @@ class ModManagerTests(unittest.TestCase):
                        check=True, text=True, timeout=30)
 
     def test_worker_flows_and_refusals(self):
-        for mode in ('scan', 'adopt-preflight', 'draft', 'provider', 'cancel', 'cancel-zip', 'required', 'preflight', 'gate', 'storage', 'install'):
+        for mode in ('scan', 'scan-limit', 'adopt-preflight', 'adopt-delete-failure', 'draft', 'provider', 'cancel', 'cancel-zip', 'required', 'preflight', 'gate', 'storage', 'install'):
             with self.subTest(mode=mode):
                 result = subprocess.run(['java', *JAVA_FLAGS, '-cp', str(self.classes), 'com.aure.totk.setup.ModManagerProbe', mode,
                                          tempfile.mkdtemp(dir=self.work)], capture_output=True, text=True, timeout=20)

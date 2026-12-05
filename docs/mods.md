@@ -53,6 +53,7 @@ atmosphere/exefs_patches/<patch-set>/<complete-main-build-id>.ips
 
 `romfslite` uses the same full-file paths and replacement behavior as `romfs` (the lightweight
 layout introduced in Atmosphère 1.9.5); it is not a changelog or binary-delta format.
+Files in `romfs` and `romfslite` that map to the same destination are refused; neither silently wins.
 `romfs_ext` is detected but **refused**: it describes game-file IPS edits and `.stub` deletions,
 not extra full files. Export complete files into `romfs` or `romfslite` instead. The importer
 does not silently treat those edit/deletion instructions as game files.
@@ -117,17 +118,21 @@ If game data is already on accessible shared storage or an SD card, you can also
 folders directly under that game's `mods/v143/`. Do not use a managed ID or a dot-prefixed marker name.
 
 Opening Mods performs a bounded, directory-only scan; **Scan for new folders** repeats it.
-The list shows found folders and reasons for unrecognized/refused ones. Select a found folder and
-confirm **Review files and options** to enter the same import preview as Folder import, including
+It shows the first 256 folders in path order, with a warning when more folders are not shown.
+Review those folders, then scan again. The list shows reasons for unrecognized/refused folders.
+Select a found folder and confirm **Review files and options** to enter the same import preview as Folder import, including
 wrapper detection, validation, manifests and option choices. Scanning alone never installs anything.
 Code patches start unselected for hand-placed folders; select trusted compatible files explicitly.
 Choose **Install** only after reviewing the preview.
 
-On the same filesystem, adoption renames files rather than duplicating large assets; otherwise it
-copies them. Cancel, validation failure or interrupted adoption restores the source. A successful
-install removes the source folder, including its accompanying notes. Failed folders stay in place
-with their reason; fix the package and scan again. An existing legacy `manifest.tsv` belongs to the
-separate one-time migration, not the new-folder scan; its files are never adopted twice.
+Adoption always copies into staging, so Cancel, validation failure or interruption before installation
+leaves every original file intact, including patches omitted by **Import game files only**.
+Only after the catalog commit is durable and the installed copy is checked does the app try to remove
+the source folder, including its accompanying notes. If cleanup cannot finish, the installed mod stays
+installed and a `.totk-adopted` marker records its IDs so the source is not offered again; the screen
+explains that the original copy can be deleted. Keep enough free space for both copies during import.
+Failed imports stay in place with their reason; fix the package and scan again. An existing legacy
+`manifest.tsv` belongs to the separate one-time migration; its files are never adopted twice.
 
 ## Options, order and conflicts
 

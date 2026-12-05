@@ -18,6 +18,7 @@ final class ModManager {
     static volatile ModPackage preview;
     static volatile List<ModStore.Mod> catalog = Collections.emptyList();
     static volatile List<ModScan.Folder> folders = Collections.emptyList();
+    static volatile String scanWarning = "";
     static volatile File inbox;
     static ModStore.Native nativeApi;
     static volatile Map<String, Object> diagnostics = Collections.emptyMap();
@@ -38,7 +39,7 @@ final class ModManager {
             }
             catalog = store.load();
             if (inbox != null) ModFiles.mkdir(inbox);
-            folders = ModScan.scan(store, inbox, token);
+            scanFolders(store, token);
         });
     }
     static synchronized boolean run(Context owner, String label, boolean mutation, Uri source, Task task) {
@@ -69,6 +70,10 @@ final class ModManager {
             if (mutation) SetupService.stopModWork();
         });
         return true;
+    }
+    private static void scanFolders(ModStore store, ModFiles.Cancel token) throws IOException {
+        ModScan.Result result = ModScan.scan(store, inbox, token);
+        folders = result.folders; scanWarning = result.warning;
     }
     static void scan(Context context) { load(context); }
     static void adopt(Context owner, ModScan.Folder folder, boolean confirmed) {
@@ -139,12 +144,13 @@ final class ModManager {
                     List<ModStore.Mod> owners = new ArrayList<>(catalog); for (ModPackage.Candidate c : pack.candidates) owners.add(0, c.mod);
                     completion = ModStore.diagnosticsSummary(diagnostics, owners);
                 }
+                if (!pack.session.adoptionWarning.isEmpty()) completion = (completion.isEmpty() ? "" : completion + "\n\n") + pack.session.adoptionWarning;
                 pack.close(); preview = null; catalog = store.load();
             } catch (IOException | RuntimeException failed) {
                 if (pack.session.adoptedSource != null) importFailed(pack, failed);
                 throw failed;
             }
-            folders = ModScan.scan(store, inbox, token);
+            scanFolders(store, token);
         });
     }
     static void prepareSafety(Context context) {

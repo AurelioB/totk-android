@@ -165,6 +165,7 @@ final class ModScreens {
                 if (clipboard != null) clipboard.setPrimaryClip(ClipData.newPlainText(Strings.MODS_DROP, inbox.getPath()));
             });
         }
+        if (!ModManager.scanWarning.isEmpty()) text(body, ModManager.scanWarning, Theme.AMBER);
         int folderStart = page(body, "folders", ModManager.folders.size(), 16);
         for (int i = folderStart; i < Math.min(folderStart + 16, ModManager.folders.size()); i++) {
             ModScan.Folder folder = ModManager.folders.get(i);

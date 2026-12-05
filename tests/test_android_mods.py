@@ -91,6 +91,20 @@ class ModImportTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.run_import(self.archive([(path, b'x')]), error='bad_path')
 
+    def test_canonical_romfs_collision_preserves_folder_originals(self):
+        tree = self.case / 'tree'
+        for layout in ('romfs', 'romfslite'):
+            file = tree / layout / 'Pack/a'
+            file.parent.mkdir(parents=True)
+            file.write_bytes(layout.encode())
+        self.run_import(tree, 'tree', 'romfs and romfslite use the same destination paths')
+        for layout in ('romfs', 'romfslite'):
+            self.assertEqual((tree / layout / 'Pack/a').read_bytes(), layout.encode())
+        for entries in ([('romfs/Pack/a', b'first'), ('romfslite/Pack/a', b'second')],
+                        [('romfslite/Pack/a', b'first'), ('romfs/Pack/a', b'second')]):
+            self.run_import(self.archive(entries), error='romfs and romfslite use the same destination paths')
+        self.run_import(self.archive([('romfs/Pack/a', b'a'), ('romfslite/Pack/a/b', b'b')]), error='collision')
+
     def test_duplicates_case_aliases_and_file_directory_collisions(self):
         for entries in ([('romfs/a', b'a'), ('romfs/a', b'b')],
                         [('ROMFS/a', b'a'), ('romfs/a', b'b')],

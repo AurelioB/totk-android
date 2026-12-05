@@ -36,10 +36,11 @@ final class ModImport {
         Mover mover = (from, to, source) -> { File anchored = source == null ? from : new File(source.sourcePath); if (Files.isDirectory(anchored.toPath(), LinkOption.NOFOLLOW_LINKS)) ModFiles.move(anchored, to); else ModFiles.movePayload(anchored, to); return true; };
         void move(File from, File to) throws IOException { mover.move(from, to, null); }
         interface Check { void check() throws IOException; }
-        Check beforeCommit = () -> {}, afterCommit = () -> {}, beforeClose = () -> {};
+        Check beforeCommit = () -> {}, afterCommit = () -> {};
         boolean retained;
         boolean defaultPatches = true;
         File adoptedSource;
+        String adoptionWarning = "";
         Session(File version, String source, ModFiles.Cancel cancel, ModFiles.Progress progress) throws IOException {
             this.source = source; this.cancel = cancel; this.progress = progress;
             ModFiles.mkdir(version); staging = new File(version, ".installing-" + ModFiles.newId()); raw = new File(staging, "raw"); ModFiles.mkdir(raw);
@@ -49,7 +50,8 @@ final class ModImport {
             path = ModFiles.path(path);
             if (++count > MAX_ENTRIES) throw new ModFiles.Invalid("too_many", "More than " + MAX_ENTRIES + " entries");
             if (!entries.add(path)) throw new ModFiles.Invalid("duplicate", path);
-            String[] parts = path.split("/");
+            String normalized = canonical(path);
+            String[] parts = normalized.split("/");
             int content = contentAt(parts);
             if (content >= 0 && parts.length - content - 2 > MAX_DEPTH) throw new ModFiles.Invalid("bad_path", "Content depth exceeds 32: " + path);
             for (int i = 1; i < parts.length; i++) {
@@ -57,8 +59,11 @@ final class ModImport {
                 if (outputs.contains(parent)) throw new ModFiles.Invalid("collision", parent);
                 directories.add(parent);
             }
-            if (directory) { if (outputs.contains(path)) throw new ModFiles.Invalid("collision", path); directories.add(path); }
-            else { if (directories.contains(path)) throw new ModFiles.Invalid("collision", path); outputs.add(path); }
+            if (directory) { if (outputs.contains(normalized)) throw new ModFiles.Invalid("collision", normalized); directories.add(normalized); }
+            else {
+                if (directories.contains(normalized)) throw new ModFiles.Invalid("collision", normalized);
+                if (!outputs.add(normalized)) throw new ModFiles.Invalid("duplicate", "Multiple source files map to " + normalized + "; romfs and romfslite use the same destination paths");
+            }
             return path;
         }
         void directory(String path) throws IOException { entry(path, true); }
@@ -119,7 +124,7 @@ final class ModImport {
                 files.add(new Entry(canonical(path), ModFiles.hex(sha.digest()), size)); }
         }
         private void space() throws IOException { if (staging.getUsableSpace() < MIN_FREE) throw new ModFiles.Invalid("no_space", "Keep 256 MiB free on the selected game storage"); }
-        @Override public void close() throws IOException { beforeClose.check(); if (!retained) ModFiles.delete(staging); }
+        @Override public void close() throws IOException { if (!retained) ModFiles.delete(staging); }
     }
     static boolean metadata(String path) { return path.endsWith(".json") || path.endsWith(".tkproj"); }
     static boolean patch(String path) { String p = path.toLowerCase(Locale.ROOT); return p.endsWith(".ips") || p.endsWith(".ips32") || p.endsWith(".pchtxt"); }
