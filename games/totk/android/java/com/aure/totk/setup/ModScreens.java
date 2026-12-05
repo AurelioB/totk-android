@@ -162,6 +162,17 @@ final class ModScreens {
         if (ModLaunch.interrupted(activity.getFilesDir())) text(body, Strings.MODS_INTERRUPTED, Theme.AMBER);
         if (!ModManager.message.isEmpty()) text(body, ModManager.message, ModManager.ok ? Theme.ZONAI : Theme.WARN);
         if (ModManager.importedSource != null) copyPath(body, "mods:copy-original", ModManager.importedSource.getPath());
+        if (!ModManager.recoveryError.isEmpty()) {
+            Runnable recovery = () -> host.choice(Strings.MODS_RECOVERY, ModManager.recoveryError,
+                    new Object[]{"mods:recovery:retry", "Retry", ModManager.recoveryError, false, (Runnable) () -> work(() -> ModManager.retryRecovery(activity))},
+                    new Object[]{"mods:recovery:discard", Strings.MODS_RECOVERY_DISCARD, Strings.MODS_RECOVERY_DISCARD_HINT, true,
+                            (Runnable) () -> host.choice(Strings.MODS_RECOVERY_DISCARD, Strings.MODS_RECOVERY_DISCARD_HINT,
+                                    new Object[]{"mods:recovery:discard:confirm", Strings.MODS_RECOVERY_DISCARD, Strings.MODS_RECOVERY_DISCARD_HINT, true,
+                                            (Runnable) () -> work(() -> ModManager.discardRecovery(activity))})});
+            row(body, "mods:recovery", Strings.MODS_RECOVERY, ModManager.recoveryError + "\nRetry / " + Strings.MODS_RECOVERY_DISCARD, recovery);
+            row(body, "mods:vanilla", Strings.MODS_VANILLA, Strings.MODS_VANILLA_HINT, () -> host.play(true));
+            return;
+        }
         row(body, "mods:add", Strings.MODS_ADD, Strings.MODS_ADD_HINT, this::add);
         row(body, "mods:scan", Strings.MODS_SCAN, Strings.MODS_SCAN_HINT, () -> { if (ModManager.pending()) host.page(ModManager.busy ? Page.PROGRESS : Page.PREVIEW); else work(() -> ModManager.scan(activity)); });
         File inbox = ModManager.inbox;
@@ -202,8 +213,8 @@ final class ModScreens {
         boolean pending = pendingRevision;
         if (ModManager.catalog.isEmpty()) text(body, ModManager.busy ? Strings.CHECKING : Strings.MODS_EMPTY, Theme.TEXT3);
         for (ModStore.Mod mod : ModManager.catalog) {
-            row(body, "mod:" + mod.id, mod.name(), summary(mod) + (pending ? " · " + Strings.MODS_NEXT : "") + (mod.error.isEmpty() ? "" : "\n" + mod.error), () -> { selected = mod.id; host.page(Page.DETAIL); });
-            if (mod.error.isEmpty()) master(body, mod, () -> toggle(mod));
+            row(body, "mod:" + mod.id, mod.name(), summary(mod) + (pending ? " · " + Strings.MODS_NEXT : "") + (mod.recoveryQuarantined ? "\n" + Strings.MODS_RECOVERY_DISCARDED : "") + (mod.error.isEmpty() ? "" : "\n" + mod.error), () -> { selected = mod.id; host.page(Page.DETAIL); });
+            if (mod.error.isEmpty() && !mod.recoveryQuarantined) master(body, mod, () -> toggle(mod));
         }
         row(body, "mods:conflicts", Strings.MODS_CONFLICTS, Strings.MODS_CONFLICTS_HINT, this::showConflicts);
         row(body, "mods:vanilla", Strings.MODS_VANILLA, Strings.MODS_VANILLA_HINT, () -> host.play(true));
@@ -245,10 +256,11 @@ final class ModScreens {
         text(body, summary(mod), Theme.TEXT2);
         if (editing()) row(body, "mods:draft:return", Strings.MODS_KEEP_EDITING, Strings.MODS_UNSAVED_HINT, this::resumeDraft);
         if (!mod.error.isEmpty()) text(body, mod.error, Theme.WARN);
-        else {
+        if (mod.recoveryQuarantined) row(body, "mod:revalidate:" + mod.id, Strings.MODS_REVALIDATE, Strings.MODS_REVALIDATE_HINT, () -> work(() -> ModManager.revalidate(activity, mod.id)));
+        if (mod.error.isEmpty()) {
             provenance(body, mod);
             long[] effective = effective(mod); text(body, Strings.MODS_INSTALLED + Strings.bytes(mod.bytes()) + " · " + mod.data.get("fileCount") + " files\n" + Strings.MODS_EFFECTIVE + Strings.bytes(effective[0]) + " · " + effective[1] + " files", Theme.TEXT2);
-            if (!editing()) master(body, mod, () -> toggle(mod));
+            if (!editing() && !mod.recoveryQuarantined) master(body, mod, () -> toggle(mod));
             row(body, "mod:options:" + mod.id, Strings.MODS_OPTIONS, optionSummary(mod), () -> { if (editing()) resumeDraft(); else editOptions(mod); });
             row(body, "mod:files:" + mod.id, Strings.MODS_FILES, Strings.MODS_FILES_HINT, () -> { fileOffset = 0; filter = ""; loadFiles(); host.page(Page.FILES); });
             row(body, "mod:patches:" + mod.id, Strings.MODS_PATCHES, Strings.MODS_PATCHES_HINT, () -> host.page(Page.PATCHES));

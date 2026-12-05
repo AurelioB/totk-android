@@ -33,9 +33,9 @@ class ModManager {static boolean pending(){throw new AssertionError("resume ente
 class ModNative {ModNative(Object c){throw new AssertionError("resume created native mod API");}}
 class ModStore {ModStore(File f,File p,ModNative n){throw new AssertionError("resume opened catalog");}}
 class ModLaunch {
- static final Executor QUEUE=r->{throw new AssertionError("resume queued mod work");};interface Gate{void check()throws IOException;}interface Progress{void update(String p,long b,int n,String d);}
+ static final Executor QUEUE=r->{throw new AssertionError("resume queued mod work");};interface Gate{void check()throws IOException;}interface Progress{void update(String p,long b,int n,String d);}interface Start{void run(boolean vanilla,String notice);}
  static class Storage{File path;Storage(File f){throw new AssertionError("resume prepared launch storage");}void check(File f){}}
- static void start(File f,ModStore s,boolean v,ModFiles.Cancel c,Progress p,Gate g,long t,int pid,Executor e,Runnable r)throws IOException{throw new AssertionError("resume published mod plan");}
+ static void start(File f,ModStore s,boolean v,ModFiles.Cancel c,Progress p,Gate g,long t,int pid,Executor e,Start r)throws IOException{throw new AssertionError("resume published mod plan");}
 }
 class GameLaunch {static int resumes;static void start(SetupActivity a){resumes++;}static void start(SetupActivity a,boolean v){throw new AssertionError("resume sent a new mod launch intent");}}
 public class SetupActivity {
@@ -60,8 +60,11 @@ public class SetupActivity {
             process = directory / 'android/os/Process.java'
             process.parent.mkdir(parents=True)
             process.write_text('package android.os; public class Process {public static int myPid(){return 42;}}')
+            toast = directory / 'android/widget/Toast.java'
+            toast.parent.mkdir(parents=True)
+            toast.write_text('package android.widget; public class Toast {public static final int LENGTH_LONG=1;public static Toast makeText(Object c,String s,int n){throw new AssertionError("resume showed recovery toast");}public void show(){}}')
             classes = directory / 'classes'
-            subprocess.run(['javac', '--release', '17', '-d', str(classes), str(java), str(process)], check=True, timeout=15)
+            subprocess.run(['javac', '--release', '17', '-d', str(classes), str(java), str(process), str(toast)], check=True, timeout=15)
             subprocess.run(['java', '-cp', str(classes), 'com.aure.totk.setup.SetupActivity', temp], check=True, timeout=5)
 
 

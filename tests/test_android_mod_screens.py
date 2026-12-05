@@ -53,6 +53,8 @@ class ModManager {
  static boolean busy,ok=true;static long generation,bytes;static int files,deletes,cancels;static String phase="",detail="",message="",focusedId="";static ModPackage preview;
  static List<ModStore.Mod> catalog=new ArrayList<>();static Map<String,Object> diagnostics=new HashMap<>();static ModStore.Mod saved;static List<String> ordered;
  static File inbox,importedSource;static String scanWarning="";static List<ModScan.Folder> folders=new ArrayList<>();static int adoptions;static void scan(Activity a){loads++;}static void adopt(Activity a,ModScan.Folder f,boolean confirmed){if(confirmed)adoptions++;}
+ static String recoveryError="";static int retries,discarded,revalidated;
+ static void retryRecovery(Activity a){retries++;}static void discardRecovery(Activity a){discarded++;}static void revalidate(Activity a,String id){revalidated++;}
  interface Task{void run(ModStore s,ModFiles.Cancel c,ModFiles.Progress p)throws IOException;}
  static boolean pending(){return busy||preview!=null;}static void load(Activity a){loads++;}static void cancel(){cancels++;}static void discard(Activity a){preview=null;}static void importSource(Activity a,Uri u,boolean t){}
  static void prepare(Activity a){}static void install(Activity a,boolean b){}static void save(Activity a,ModStore.Mod m){saved=m;busy=true;}static void order(Activity a,List<String> ids){ordered=ids;busy=true;}
@@ -94,6 +96,15 @@ public class ModScreensProbe {
   ModStore.Mod second=ModStoreProbe.install(store,"second");ModManager.catalog=store.load();Host h=new Host();h.activity.files=new File(game,"private");h.activity.files.mkdirs();ModScreens screen=new ModScreens(h);
   Map<String,Object> group=ModFiles.object(mod.groups().get(0));List<Object> options=ModFiles.list(group.get("options"));String gid=(String)group.get("id"),a=(String)ModFiles.object(options.get(0)).get("id"),b=(String)ModFiles.object(options.get(1)).get("id");
   try {
+   if(args[0].equals("recovery-actions")){
+    ModManager.recoveryError="Mod changes couldn't be finished: Install later: linked folder";
+    Widgets.Row recovery=(Widgets.Row)find(draw(screen,h),"mods:recovery");require(recovery!=null&&recovery.hint.getText().toString().contains("Install later")&&recovery.hint.getText().toString().contains("Retry"),"recovery row hid the failed step/action");
+    click(screen,h,"mods:recovery");h.choose("mods:recovery:retry");require(ModManager.retries==1,"Retry was not actionable");
+    ModManager.busy=false;h.page=ModScreens.Page.LIST;click(screen,h,"mods:recovery");h.choose("mods:recovery:discard");require(ModManager.discarded==0,"Discard ran before confirmation");h.choose("mods:recovery:discard:confirm");require(ModManager.discarded==1,"confirmed Discard was not actionable");
+    ModManager.busy=false;h.page=ModScreens.Page.LIST;ModManager.recoveryError="";mod.recoveryQuarantined=true;ModManager.catalog=List.of(mod,second);
+    require(find(draw(screen,h),"mod:enable:"+mod.id)==null,"discarded mod could be re-enabled without validation");
+    click(screen,h,"mod:"+mod.id);click(screen,h,"mod:revalidate:"+mod.id);require(ModManager.revalidated==1,"Details did not expose revalidation");return;
+   }
    if(args[0].equals("scan-confirm")){
     ModManager.inbox=new File(game,"inbox");
     for(int i=256;i>=0;i--){File file=new File(ModManager.inbox,String.format("drop-%03d/romfslite/file",i));file.getParentFile().mkdirs();java.nio.file.Files.writeString(file.toPath(),"new");}
@@ -304,7 +315,7 @@ class ModScreenTests(unittest.TestCase):
                        check=True, text=True, timeout=30)
 
     def test_controller_drafts_actions_and_accessibility(self):
-        for mode in ('scan-confirm', 'imported-source', 'order', 'order-cancel', 'order-draft', 'list-controls', 'list-toggles', 'conflicts', 'conflict-owners', 'hex-offsets', 'source-fields', 'scroll-clipping', 'draft-conflicts', 'files-search', 'files-mod', 'bounded', 'candidate-pages', 'preview-diagnostics', 'detail-toggle', 'cleanup-row', 'required', 'gate', 'cancel', 'defaults', 'back', 'discard-play', 'save-play'):
+        for mode in ('recovery-actions', 'scan-confirm', 'imported-source', 'order', 'order-cancel', 'order-draft', 'list-controls', 'list-toggles', 'conflicts', 'conflict-owners', 'hex-offsets', 'source-fields', 'scroll-clipping', 'draft-conflicts', 'files-search', 'files-mod', 'bounded', 'candidate-pages', 'preview-diagnostics', 'detail-toggle', 'cleanup-row', 'required', 'gate', 'cancel', 'defaults', 'back', 'discard-play', 'save-play'):
             with self.subTest(mode=mode):
                 p = subprocess.run(['java', *JAVA_FLAGS, '-cp', str(self.classes), 'com.aure.totk.setup.ModScreensProbe', mode,
                                     tempfile.mkdtemp(dir=self.work)], capture_output=True, text=True, timeout=15)

@@ -59,6 +59,13 @@ final class ModFiles {
         for (String part : rel.split("/")) { at = new File(at, part); if (Files.isSymbolicLink(at.toPath())) throw new Invalid("link", at.toString()); }
         return at;
     }
+    /** A rename/unlink endpoint: validate its parent and single name, but never follow the leaf. */
+    static File entry(File root, String name) throws IOException {
+        path(name);
+        if (name.contains("/") || name.getBytes(StandardCharsets.UTF_8).length > 255) throw new Invalid("bad_path", name);
+        if (!Files.isDirectory(root.toPath(), LinkOption.NOFOLLOW_LINKS)) throw new Invalid("link_or_special", root.toString());
+        return new File(root, name);
+    }
     static void mkdir(File dir) throws IOException {
         Deque<Path> missing = new ArrayDeque<>(); Path at = dir.toPath().toAbsolutePath();
         while (!Files.exists(at, LinkOption.NOFOLLOW_LINKS)) { missing.push(at); at = at.getParent(); }

@@ -17,12 +17,13 @@ final class ModStore {
         final Map<String, Object> data;
         final String id;
         String error = "";
+        boolean recoveryQuarantined;
         Mod(Map<String, Object> data) throws IOException { this.data = data; id = ModFiles.string(data, "id"); ModFiles.id(id); }
         String name() { return String.valueOf(data.get("name")); }
-        boolean enabled() { return Boolean.TRUE.equals(data.get("enabled")) && error.isEmpty(); }
+        boolean enabled() { return Boolean.TRUE.equals(data.get("enabled")) && error.isEmpty() && !recoveryQuarantined; }
         long bytes() { return ((Number) data.getOrDefault("sizeBytes", 0L)).longValue(); }
         int order() { long order = ((Number) data.getOrDefault("order", Long.MAX_VALUE)).longValue(); return order > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) order; }
-        Mod copy() throws IOException { return new Mod(ModFiles.object(ModFiles.parse(ModFiles.json(data)))); }
+        Mod copy() throws IOException { Mod copy = new Mod(ModFiles.object(ModFiles.parse(ModFiles.json(data)))); copy.recoveryQuarantined = recoveryQuarantined; return copy; }
         List<Object> groups() throws IOException { return ModFiles.list(data.get("optionGroups")); }
         List<Object> patches() throws IOException { return ModFiles.list(data.get("patches")); }
         List<String> roots() throws IOException {
@@ -50,9 +51,19 @@ final class ModStore {
     private java.nio.channels.FileChannel migrationLog;
     private boolean advisoryUnavailable;
     ModStore(File game, File privateDir, Native nativeApi) { this.game = game; this.privateDir = privateDir; root = new File(game, "mods/v143"); this.nativeApi = nativeApi; }
+    static final class Recovery extends IOException {
+        Recovery(String step, IOException cause) { super("Mod changes couldn't be finished: " + step, cause); }
+    }
     List<Mod> load() throws IOException {
+        if (Files.exists(new File(root, ".transaction.json").toPath(), LinkOption.NOFOLLOW_LINKS)) throw new Recovery("Replay the unfinished catalog journal", null);
+        List<Mod> mods = readCatalog();
+        Set<String> blocked;
+        try { blocked = quarantinedIds(); } catch (IOException failed) { throw new Recovery("Read discarded-change quarantine: " + failed.getMessage(), failed); }
+        for (Mod mod : mods) mod.recoveryQuarantined = blocked.contains(mod.id);
+        return mods;
+    }
+    private List<Mod> readCatalog() throws IOException {
         List<Mod> mods = new ArrayList<>(); if (!root.exists()) return mods;
-        if (new File(root, ".transaction.json").exists()) throw new ModFiles.Invalid("recovery", "Finish the catalog journal before reading desired mod state");
         boolean legacy = legacy();
         if (Files.isSymbolicLink(root.toPath())) throw new ModFiles.Invalid("link", root.toString());
         File[] dirs = root.listFiles(); if (dirs == null) throw new IOException("Cannot list mods on selected storage");
@@ -267,18 +278,55 @@ final class ModStore {
         for (Mod mod : changed) { validate(mod, false); records.add(mod.data); }
         commitJournal(records, installs, Collections.emptyList());
     }
+    private void validateJournal(Map<String, Object> journal) throws IOException {
+        Set<String> installs = new HashSet<>(), records = new HashSet<>(), removed = new HashSet<>();
+        for (Object value : ModFiles.list(journal.get("installs"))) {
+            if (!(value instanceof String)) throw new ModFiles.Invalid("journal_endpoint", "Invalid install ID");
+            String id = (String) value; ModFiles.id(id);
+            if (!installs.add(id)) throw new ModFiles.Invalid("journal_endpoint", "Duplicate install: " + id);
+            File incoming = ModFiles.entry(root, ".installing-" + id), target = ModFiles.entry(root, id), old = ModFiles.entry(root, ".old-" + id);
+            if (Files.exists(incoming.toPath(), LinkOption.NOFOLLOW_LINKS) && Files.exists(target.toPath(), LinkOption.NOFOLLOW_LINKS) && Files.exists(old.toPath(), LinkOption.NOFOLLOW_LINKS))
+                throw new ModFiles.Invalid("journal_endpoint", "Install " + id + ": incoming, installed and backup folders all exist");
+            if (Files.exists(incoming.toPath(), LinkOption.NOFOLLOW_LINKS) && !Files.isDirectory(incoming.toPath(), LinkOption.NOFOLLOW_LINKS)
+                    || Files.exists(target.toPath(), LinkOption.NOFOLLOW_LINKS) && !Files.isDirectory(target.toPath(), LinkOption.NOFOLLOW_LINKS))
+                throw new ModFiles.Invalid("journal_endpoint", "Install " + id + ": expected a real directory");
+            if (!Files.isDirectory(incoming.toPath(), LinkOption.NOFOLLOW_LINKS) && !Files.isDirectory(target.toPath(), LinkOption.NOFOLLOW_LINKS))
+                throw new ModFiles.Invalid("journal_endpoint", "Install " + id + ": staged and installed folders are both missing");
+        }
+        for (Object value : ModFiles.list(journal.get("records"))) {
+            Mod mod = new Mod(ModFiles.object(value)); validate(mod, false);
+            if (!records.add(mod.id)) throw new ModFiles.Invalid("journal_endpoint", "Duplicate catalog record: " + mod.id);
+            File dir = ModFiles.entry(root, mod.id);
+            if (Files.exists(dir.toPath(), LinkOption.NOFOLLOW_LINKS) && !Files.isDirectory(dir.toPath(), LinkOption.NOFOLLOW_LINKS)
+                    || !Files.isDirectory(dir.toPath(), LinkOption.NOFOLLOW_LINKS) && !installs.contains(mod.id))
+                throw new ModFiles.Invalid("journal_endpoint", "Write metadata " + mod.id + ": installed folder is missing or linked");
+        }
+        for (Object value : ModFiles.list(journal.getOrDefault("deletes", Collections.emptyList()))) {
+            Map<String, Object> row = ModFiles.object(value); String folder = ModFiles.string(row, "folder"), name = ModFiles.string(row, "tombstone");
+            File from = ModFiles.entry(root, folder), tombstone = ModFiles.entry(root, name);
+            if (folder.startsWith(".") || !name.matches("\\.deleting-[a-f0-9-]{36}") || !removed.add(folder) || installs.contains(folder) || records.contains(folder))
+                throw new ModFiles.Invalid("journal_endpoint", "Invalid or overlapping deletion: " + folder);
+            if (folder.matches("[a-z0-9-]{1,40}")) ModFiles.entry(root, ".old-" + folder);
+            if (Files.exists(from.toPath(), LinkOption.NOFOLLOW_LINKS) && Files.exists(tombstone.toPath(), LinkOption.NOFOLLOW_LINKS))
+                throw new ModFiles.Invalid("journal_endpoint", "Delete " + folder + ": source and tombstone both exist");
+        }
+    }
     private void commitJournal(List<Object> records, List<String> installs, List<Object> deletes) throws IOException {
         Map<String, Object> journal = ModFiles.map("schema", 1L, "committed", false, "records", records, "installs", installs, "deletes", deletes);
+        validateJournal(journal);
+        if (Files.exists(new File(root, ".transaction.json").toPath(), LinkOption.NOFOLLOW_LINKS)) throw new Recovery("Finish or discard the previous change before making another", null);
         File file = new File(root, ".transaction.json"); ModFiles.atomic(file, ModFiles.json(journal));
         journal.put("committed", true); stageCommittedIds(journal);
         ModFiles.atomic(file, ModFiles.json(journal)); finishJournal(journal);
     }
     private void finishJournal(Map<String, Object> journal) throws IOException {
+        validateJournal(journal);
         List<Object> deletes = ModFiles.list(journal.getOrDefault("deletes", Collections.emptyList()));
         for (Object value : deletes) {
             Map<String, Object> row = ModFiles.object(value); String folder = ModFiles.path(ModFiles.string(row, "folder")), name = ModFiles.string(row, "tombstone");
             if (folder.contains("/") || !name.matches("\\.deleting-[a-f0-9-]{36}")) throw new ModFiles.Invalid("metadata", "Invalid catalog deletion");
-            retireBackup(folder); File from = ModFiles.child(root, folder), tombstone = ModFiles.child(root, name);
+            if (folder.matches("[a-z0-9-]{1,40}")) retireBackup(folder);
+            File from = ModFiles.entry(root, folder), tombstone = ModFiles.entry(root, name);
             if (!Files.exists(tombstone.toPath(), LinkOption.NOFOLLOW_LINKS) && Files.exists(from.toPath(), LinkOption.NOFOLLOW_LINKS)) ModFiles.move(from, tombstone);
         }
         for (Object value : ModFiles.list(journal.get("installs"))) {
@@ -288,21 +336,21 @@ final class ModStore {
                 if (target.exists() && !old.exists()) ModFiles.move(target, old);
                 if (!target.exists()) ModFiles.move(incoming, target);
             }
-            if (!target.isDirectory()) throw new IOException("Committed install missing: " + id);
+            if (!Files.isDirectory(target.toPath(), LinkOption.NOFOLLOW_LINKS)) throw new ModFiles.Invalid("journal_endpoint", "Install " + id + ": committed folder is missing");
         }
-        for (Object value : ModFiles.list(journal.get("records"))) { Mod mod = new Mod(ModFiles.object(value)); validate(mod, false); File dir = ModFiles.child(root, mod.id); if (!dir.isDirectory()) throw new IOException("Committed mod missing: " + mod.id); ModFiles.atomic(new File(dir, "mod.json"), ModFiles.json(mod.data)); }
+        for (Object value : ModFiles.list(journal.get("records"))) { Mod mod = new Mod(ModFiles.object(value)); File dir = ModFiles.child(root, mod.id); if (!Files.isDirectory(dir.toPath(), LinkOption.NOFOLLOW_LINKS)) throw new ModFiles.Invalid("journal_endpoint", "Write metadata " + mod.id + ": committed folder is missing"); ModFiles.atomic(new File(dir, "mod.json"), ModFiles.json(mod.data)); }
         // Replayable with the committed journal, before its removal, without ever reopening the original.
         recordAdoptions(ModFiles.list(journal.get("records")), ModFiles.list(journal.get("installs")));
         recordCommittedIds(journal, deletes);
         for (Object value : ModFiles.list(journal.get("installs"))) retireBackup((String) value);
         Files.deleteIfExists(new File(root, "active.txt").toPath()); Files.delete(new File(root, ".transaction.json").toPath()); ModFiles.syncDir(root);
-        for (Object value : deletes) try { ModFiles.delete(ModFiles.child(root, ModFiles.string(ModFiles.object(value), "tombstone"))); }
+        for (Object value : deletes) try { ModFiles.delete(ModFiles.entry(root, ModFiles.string(ModFiles.object(value), "tombstone"))); }
         catch (IOException pendingCleanup) { /* The durable delete remains cleanup-only. */ }
     }
     /** A committed replacement's previous payload can only be cleaned up, never restored. */
     private void retireBackup(String id) throws IOException {
         File old = new File(root, ".old-" + id);
-        if (!old.exists()) return;
+        if (!Files.exists(old.toPath(), LinkOption.NOFOLLOW_LINKS)) return;
         File cleanup = new File(root, ".deleting-" + ModFiles.newId()); ModFiles.move(old, cleanup);
         try { ModFiles.delete(cleanup); } catch (IOException pendingCleanup) { /* Recovery retries cleanup-only bytes. */ }
     }
@@ -312,7 +360,13 @@ final class ModStore {
         recoverMigration(); if (!root.exists()) return;
         ModFiles.reclaimTemps(root);
         File journal = new File(root, ".transaction.json");
-        if (journal.exists()) { Map<String, Object> j = ModFiles.read(journal); if (Boolean.TRUE.equals(j.get("committed"))) finishJournal(j); else { clearPendingCommit(); Files.delete(journal.toPath()); ModFiles.syncDir(root); } }
+        if (Files.exists(journal.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+            try { Map<String, Object> j = ModFiles.read(journal); if (Boolean.TRUE.equals(j.get("committed"))) finishJournal(j); else { clearPendingCommit(); Files.delete(journal.toPath()); ModFiles.syncDir(root); } }
+            catch (IOException failed) {
+                GameLock.logger.log("Mods: unfinished catalog change retained: " + failed.getMessage());
+                throw new Recovery(failed.getMessage(), failed);
+            }
+        }
         else clearPendingCommit();
         File[] children = root.listFiles(); if (children == null) throw new IOException("Cannot recover mod storage");
         for (File child : children) if (child.getName().startsWith(".old-")) {
@@ -355,12 +409,116 @@ final class ModStore {
         commitJournal(Collections.emptyList(), Collections.emptyList(), List.of(ModFiles.map("folder", folder, "tombstone", tombstone.getName())));
         return !Files.exists(tombstone.toPath(), LinkOption.NOFOLLOW_LINKS);
     }
+    private File quarantineFile() throws IOException { return ModFiles.child(privateDir, "mods/quarantined-ids.json"); }
+    private Set<String> quarantinedIds() throws IOException {
+        Set<String> ids = new LinkedHashSet<>(); File file = quarantineFile(); if (!file.exists()) return ids;
+        Map<String, Object> data = ModFiles.read(file);
+        if (ModFiles.number(data, "schema") != 1) throw new ModFiles.Invalid("metadata", "Unknown discarded-change quarantine");
+        for (Object value : ModFiles.list(data.get("ids"))) {
+            if (!(value instanceof String)) throw new ModFiles.Invalid("metadata", "Invalid quarantined ID");
+            ModFiles.id((String) value); ids.add((String) value);
+        }
+        return ids;
+    }
+    private void writeQuarantinedIds(Set<String> ids) throws IOException {
+        File file = quarantineFile();
+        if (ids.isEmpty()) { if (Files.deleteIfExists(file.toPath())) ModFiles.syncDir(file.getParentFile()); }
+        else ModFiles.atomic(file, ModFiles.json(ModFiles.map("schema", 1L, "ids", new ArrayList<>(ids))));
+    }
+    void discardRecovery() throws IOException {
+        File journal = new File(root, ".transaction.json");
+        Set<String> blocked;
+        try { blocked = quarantinedIds(); } catch (IOException invalid) { blocked = new LinkedHashSet<>(); }
+        Map<String, Object> state = null;
+        try { if (Files.exists(journal.toPath(), LinkOption.NOFOLLOW_LINKS)) state = ModFiles.read(journal); }
+        catch (IOException invalid) { /* Preserve the unreadable journal verbatim below. */ }
+        Set<String> affected = new LinkedHashSet<>(); boolean known = state != null;
+        if (state != null) for (String key : List.of("records", "installs", "deletes")) {
+            Object values = state.getOrDefault(key, Collections.emptyList()); if (!(values instanceof List)) { known = false; continue; }
+            for (Object value : (List<?>) values) {
+                Object id = value instanceof Map ? ((Map<?, ?>) value).get(key.equals("deletes") ? "folder" : "id") : value;
+                if (id instanceof String && ((String) id).matches("[a-z0-9-]{1,40}")) affected.add((String) id);
+                else known = false;
+            }
+        }
+        if (!known) {
+            for (Mod mod : readCatalog()) affected.add(mod.id);
+            try (DirectoryStream<Path> entries = Files.newDirectoryStream(root.toPath())) {
+                for (Path entry : entries) {
+                    String name = entry.getFileName().toString();
+                    for (String prefix : List.of(".old-", ".installing-")) if (name.startsWith(prefix) && name.substring(prefix.length()).matches("[a-z0-9-]{1,40}")) affected.add(name.substring(prefix.length()));
+                }
+            }
+        }
+        blocked.addAll(affected);
+        writeQuarantinedIds(blocked); // Durable before the user's explicit discard removes the decision.
+        if (Files.exists(journal.toPath(), LinkOption.NOFOLLOW_LINKS)) ModFiles.move(journal, new File(root, ".discarded-journal-" + ModFiles.newId() + ".json"));
+        clearPendingCommit();
+        for (String id : affected) {
+            File target = ModFiles.entry(root, id), old = ModFiles.entry(root, ".old-" + id), incoming = ModFiles.entry(root, ".installing-" + id);
+            if (Files.exists(old.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+                if (!Files.exists(target.toPath(), LinkOption.NOFOLLOW_LINKS)) ModFiles.move(old, target);
+                else ModFiles.move(old, new File(root, ".discarded-backup-" + ModFiles.newId()));
+            }
+            if (Files.exists(incoming.toPath(), LinkOption.NOFOLLOW_LINKS)) ModFiles.move(incoming, new File(root, ".discarded-install-" + ModFiles.newId()));
+        }
+        if (state != null && state.get("deletes") instanceof List) for (Object value : (List<?>) state.get("deletes")) {
+            if (!(value instanceof Map)) continue;
+            Map<String, Object> row = ModFiles.object(value);
+            Object folder = row.get("folder"), name = row.get("tombstone");
+            if (!(folder instanceof String) || !(name instanceof String) || !((String) name).matches("\\.deleting-[a-f0-9-]{36}")) continue;
+            File from, tombstone;
+            try { from = ModFiles.entry(root, (String) folder); tombstone = ModFiles.entry(root, (String) name); }
+            catch (ModFiles.Invalid invalid) { continue; }
+            if (Files.exists(tombstone.toPath(), LinkOption.NOFOLLOW_LINKS)) ModFiles.move(tombstone,
+                    Files.exists(from.toPath(), LinkOption.NOFOLLOW_LINKS) ? new File(root, ".discarded-delete-" + ModFiles.newId()) : from);
+        }
+        if (!known) try (DirectoryStream<Path> entries = Files.newDirectoryStream(root.toPath())) {
+            for (Path entry : entries) {
+                String name = entry.getFileName().toString();
+                if (name.startsWith(".old-") || name.startsWith(".installing-") || name.startsWith(".deleting-")) ModFiles.move(entry.toFile(), new File(root, ".discarded-recovery-" + ModFiles.newId()));
+            }
+        }
+        Files.deleteIfExists(new File(root, "active.txt").toPath()); ModFiles.syncDir(root);
+    }
+    void revalidate(String id, ModFiles.Cancel cancel, ModFiles.Progress progress) throws IOException {
+        Mod mod = null; for (Mod candidate : load()) if (candidate.id.equals(id)) mod = candidate;
+        if (mod == null || !mod.error.isEmpty()) throw new ModFiles.Invalid("metadata", "Replace or delete this mod; its metadata is incomplete");
+        validate(mod, false); File dir = ModFiles.child(root, id);
+        if (!committedInventory(mod, dir)) throw new ModFiles.Invalid("inventory", "Installed metadata and inventory differ; replace or delete this mod");
+        for (Object value : ModFiles.list(mod.data.get("romfsRoots"))) {
+            Map<String, Object> row = ModFiles.object(value); File payload = ModFiles.child(dir, ModFiles.string(row, "path")), manifest = ModFiles.child(payload, "manifest.tsv");
+            if (!ModFiles.sha(manifest, cancel).equals(ModFiles.string(row, "sha256"))) throw new ModFiles.Invalid("manifest", manifest.toString());
+            long bytes = 0, count = 0; Set<String> paths = new HashSet<>();
+            try (BufferedReader in = new BufferedReader(new InputStreamReader(Files.newInputStream(manifest.toPath(), LinkOption.NOFOLLOW_LINKS), StandardCharsets.UTF_8))) {
+                for (String line; (line = ModPackage.line(in)) != null;) {
+                    cancel.check(); if (line.isEmpty() || line.startsWith("#")) continue; String[] fields = line.split("\t", -1);
+                    if (fields.length != 4 || !paths.add(ModFiles.path(fields[0]))) throw new ModFiles.Invalid("manifest", "Invalid or duplicate installed file");
+                    File file = ModFiles.child(payload, fields[0]); long size;
+                    try { size = Long.parseLong(fields[1]); } catch (NumberFormatException invalid) { throw new ModFiles.Invalid("manifest", "Invalid installed file size"); }
+                    if (!Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS) || file.length() != size || !ModFiles.sha(file, cancel).equalsIgnoreCase(fields[2])) throw new ModFiles.Invalid("manifest", fields[0] + " changed; replace or delete this mod");
+                    bytes += size; count++; progress.update("Revalidating discarded change", bytes, (int) count, fields[0]);
+                }
+            }
+            if (count != ModFiles.number(row, "files") || bytes != ModFiles.number(row, "bytes")) throw new ModFiles.Invalid("inventory", "Installed root totals differ");
+        }
+        for (Object value : mod.patches()) {
+            Map<String, Object> patch = ModFiles.object(value); File file = ModFiles.child(dir, ModFiles.string(patch, "path"));
+            if (!Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS) || !ModFiles.sha(file, cancel).equals(ModFiles.string(patch, "sha256"))) throw new ModFiles.Invalid("patch", "Installed patch changed; replace or delete this mod");
+        }
+        Mod trial = mod.copy(); trial.recoveryQuarantined = false;
+        Map<String, Object> result = preflight(List.of(trial), false, cancel, progress);
+        if (!Boolean.TRUE.equals(result.get("ok"))) throw new ModFiles.Invalid("preflight", diagnosticsSummary(result, List.of(trial)));
+        Set<String> blocked = quarantinedIds(); blocked.remove(id); writeQuarantinedIds(blocked);
+        Files.deleteIfExists(new File(root, "active.txt").toPath()); ModFiles.syncDir(root);
+    }
     String plan(List<Mod> mods, boolean vanilla) throws IOException {
         StringBuilder body = new StringBuilder(); int roots = 0, files = 0; long patchBytes = 0, records = 0;
         if (!vanilla) {
             if (legacy()) throw new ModFiles.Invalid("legacy", "Review Existing manually installed mods before starting");
             if (mods.size() > 256) throw new ModFiles.Invalid("too_many", "At most 256 mods");
             for (Mod mod : mods) {
+                if (mod.recoveryQuarantined) continue;
                 if (!mod.error.isEmpty()) throw new ModFiles.Invalid("metadata", mod.name() + ": " + mod.error);
                 if (!mod.enabled()) continue; validate(mod, true); Set<String> selected = new LinkedHashSet<>(mod.roots()); Set<Object> chosen = new HashSet<>(ModFiles.list(mod.data.get("chosenPatches"))); Set<Object> seen = new HashSet<>(); int usable = 0;
                 for (String rootPath : selected) {

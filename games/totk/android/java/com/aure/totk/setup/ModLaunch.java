@@ -11,6 +11,7 @@ final class ModLaunch {
     static final ExecutorService QUEUE = Executors.newSingleThreadExecutor(r -> new Thread(r, "totk-mods"));
     interface Gate { void check() throws IOException; }
     interface Work<T> { T run() throws IOException; }
+    interface Start { void run(boolean vanilla, String notice); }
     static final class Storage {
         final File path; final Object key;
         Storage(File game) throws IOException { path = game.getCanonicalFile(); key = Files.readAttributes(path.toPath(), BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS).fileKey(); if (Files.isSymbolicLink(game.toPath())) throw new IOException("Game folder is a link"); }
@@ -28,18 +29,24 @@ final class ModLaunch {
             return work.run();
         }
     }
-    static void start(File files, ModStore store, boolean vanilla, ModFiles.Cancel cancel, ModFiles.Progress progress, Gate gate, long time, int pid, Executor main, Runnable start) throws IOException {
+    static void start(File files, ModStore store, boolean vanilla, ModFiles.Cancel cancel, ModFiles.Progress progress, Gate gate, long time, int pid, Executor main, Start start) throws IOException {
         locked(files, gate, () -> {
-            String revision = store.publish(vanilla, cancel, progress); gate.check();
+            boolean effectiveVanilla = vanilla; String notice = "", revision;
+            try { revision = store.publish(vanilla, cancel, progress); }
+            catch (ModStore.Recovery unfinished) {
+                effectiveVanilla = true; notice = "Starting without mods once. Open Mods to Retry or Discard unfinished change. " + unfinished.getMessage();
+                revision = store.publish(true, cancel, progress);
+            }
+            gate.check(); final boolean launchVanilla = effectiveVanilla; final String launchNotice = notice;
             File marker = new File(files, "mods-boot-in-progress"), ready = new File(files, "mods-boot-ok");
             Files.deleteIfExists(ready.toPath());
             String plan = ModFiles.text(new File(store.root, "active.txt"), 1 << 20);
-            if (!vanilla && plan.indexOf('\n') != plan.length() - 1) ModFiles.atomic(marker, plan); else Files.deleteIfExists(marker.toPath());
+            if (!effectiveVanilla && plan.indexOf('\n') != plan.length() - 1) ModFiles.atomic(marker, plan); else Files.deleteIfExists(marker.toPath());
             File last = new File(files, "mods-last-launch"); String before = last.exists() ? ModFiles.text(last, 128) : null;
             ModFiles.atomic(last, revision + "\n");
             // Keep the operation queue and game lease until Android accepts the launch, but never
             // wait for the main thread from inside GameLock.start's mutex.
-            FutureTask<Void> handoff = new FutureTask<>(() -> { gate.check(); GameLock.start(files, time, pid, start); return null; });
+            FutureTask<Void> handoff = new FutureTask<>(() -> { gate.check(); GameLock.start(files, time, pid, () -> start.run(launchVanilla, launchNotice)); return null; });
             try {
                 main.execute(handoff);
                 boolean interrupted = false;

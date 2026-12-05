@@ -75,9 +75,61 @@ public class ModStoreProbe {
    ModScan.Folder folder=ModScan.scan(store,inbox,new ModFiles.Cancel()).folders.stream().filter(f->f.directory.equals(source)).findFirst().orElseThrow();
    try(ModPackage p=ModScan.adopt(store,folder,inbox,true,new ModFiles.Cancel(),progress)){p.reviewed=true;p.install(new ModFiles.Cancel(),progress,false);return p.candidates.get(0).mod;}
  }
+ static List<ModStore.Mod> partialJournal(ModStore store)throws Exception {
+   ModStore.Mod a=install(store,"first"),b=install(store,"later");ModStore.Mod nextA=a.copy(),nextB=b.copy();nextA.data.put("name","first recovered");nextB.data.put("name","later recovered");
+   cloneTree(new File(store.root,a.id),new File(store.root,".installing-"+a.id));
+   Files.writeString(new File(store.root,".installing-"+b.id).toPath(),"invalid later endpoint");
+   Map<String,Object> journal=ModFiles.map("schema",1L,"committed",true,"records",List.of(nextA.data,nextB.data),"installs",List.of(a.id,b.id),"deletes",List.of());
+   File authority=new File(store.privateDir,"mods/committed-catalog.json");Map<String,Object> state=ModFiles.read(authority);state.put("pending",ModFiles.sha(ModFiles.json(journal)));ModFiles.atomic(authority,ModFiles.json(state));
+   ModFiles.atomic(new File(store.root,".transaction.json"),ModFiles.json(journal));ModFiles.move(new File(store.root,a.id),new File(store.root,".old-"+a.id));
+   return List.of(a,b);
+ }
  public static void main(String[] args) throws Exception {
    File game=new File(args[1]); base(game); Api api=new Api(); ModStore store=new ModStore(game,new File(game,"private"),api);
    switch(args[0]) {
+    case "delete-links": {
+      ModStore.Mod real=install(store,"real");File outside=new File(game,"outside");outside.mkdirs();Files.writeString(new File(outside,"keep").toPath(),"outside");
+      Map<String,String> before=snapshot(outside);
+      for(File target:List.of(outside,new File(outside,"keep"),new File(outside,"missing"))){
+        File link=new File(store.root,ModFiles.newId());Files.createSymbolicLink(link.toPath(),target.toPath());
+        ModStore.Mod bad=store.load().stream().filter(m->m.id.equals(link.getName())).findFirst().orElseThrow();require(!bad.error.isEmpty(),"linked catalog entry was not quarantined");
+        require(store.delete(bad)&&!Files.exists(link.toPath(),LinkOption.NOFOLLOW_LINKS),"deleting quarantine did not unlink the leaf");store.recover();
+        require(snapshot(outside).equals(before),"deleting quarantine followed its symlink target");
+      }
+      ModLaunch.start(store.privateDir,store,false,new ModFiles.Cancel(),progress,()->{},1,42,Runnable::run,(v,n)->require(!v&&n.isEmpty(),"symlink deletion forced vanilla"));
+      require(store.load().size()==1&&store.load().get(0).id.equals(real.id),"symlink deletion damaged real catalog");break;
+    }
+    case "journal-preflight": {
+      ModStore.Mod real=install(store,"real");File journal=new File(store.root,".transaction.json");Map<String,String> before=snapshot(new File(store.privateDir,"mods"));
+      try{store.transaction(List.of(real),List.of("../escape"));throw new AssertionError("unsafe endpoint committed");}catch(ModFiles.Invalid expected){}
+      Map<String,Object> data=real.copy().data;data.put("id",ModFiles.newId());ModStore.Mod missing=new ModStore.Mod(data);
+      try{store.transaction(List.of(missing),List.of());throw new AssertionError("missing endpoint committed");}catch(ModFiles.Invalid expected){}
+      require(!journal.exists()&&snapshot(new File(store.privateDir,"mods")).equals(before),"endpoint validation published a journal/private intent");
+      store.publish(false,new ModFiles.Cancel(),progress);break;
+    }
+    case "recovery-retry": case "recovery-discard": case "recovery-malformed": {
+      List<ModStore.Mod> mods=partialJournal(store);String a=mods.get(0).id,b=mods.get(1).id;
+      if(args[0].equals("recovery-malformed"))ModFiles.atomic(new File(store.root,".transaction.json"),"{broken");
+      File journal=new File(store.root,".transaction.json"),old=new File(store.root,".old-"+a),incoming=new File(store.root,".installing-"+a);
+      Map<String,String> oldBefore=snapshot(old),stagedBefore=snapshot(incoming);String decision=Files.readString(journal.toPath());
+      ModLaunch.start(store.privateDir,store,false,new ModFiles.Cancel(),progress,()->{},1,42,Runnable::run,(v,n)->require(v&&n.contains("Starting without mods once")&&n.contains("Retry"),"unfinished change did not start vanilla with a notice"));
+      require(Files.readString(journal.toPath()).equals(decision)&&snapshot(old).equals(oldBefore)&&snapshot(incoming).equals(stagedBefore),"fallback changed the decision or lost partially applied files");
+      if(args[0].equals("recovery-retry")){
+        Files.delete(new File(store.root,".installing-"+b).toPath());cloneTree(new File(store.root,b),new File(store.root,".installing-"+b));
+        store.recover();require(!journal.exists()&&store.load().stream().allMatch(m->m.name().endsWith("recovered")),"Retry failed to complete the committed change");
+        ModLaunch.start(store.privateDir,store,false,new ModFiles.Cancel(),progress,()->{},2,42,Runnable::run,(v,n)->require(!v&&n.isEmpty(),"fixed endpoints did not resume normal Play"));
+      }else{
+        store.discardRecovery();store.recover();require(!journal.exists()&&store.load().stream().allMatch(m->m.recoveryQuarantined)&&!store.plan(store.load(),false).contains("\nromfs\t"),"Discard activated unfinished changes");
+        ModStore reopened=new ModStore(game,store.privateDir,api);require(reopened.load().stream().allMatch(m->m.recoveryQuarantined)&&!reopened.plan(reopened.load(),false).contains("\nromfs\t"),"discard quarantine did not survive store recreation");
+        require(Arrays.stream(store.root.list()).anyMatch(n->n.startsWith(".discarded-journal-"))&&Arrays.stream(store.root.list()).filter(n->n.startsWith(".discarded-install-")).count()==2,"Discard did not preserve journal/staged bytes");
+        store.revalidate(a,new ModFiles.Cancel(),progress);require(store.plan(store.load(),false).contains("\nromfs\t"+a+"\t")&&!store.plan(store.load(),false).contains("\nromfs\t"+b+"\t"),"validation did not release exactly one affected mod");
+        File payload=new File(store.root,b+"/base/romfs/Pack/original");Files.writeString(payload.toPath(),"damaged");
+        try{store.revalidate(b,new ModFiles.Cancel(),progress);throw new AssertionError("damaged discarded mod validated");}catch(ModFiles.Invalid expected){}
+        require(store.load().stream().filter(m->m.id.equals(b)).findFirst().orElseThrow().recoveryQuarantined,"failed validation cleared quarantine");
+        Files.writeString(payload.toPath(),"replacement");store.revalidate(b,new ModFiles.Cancel(),progress);
+        ModLaunch.start(store.privateDir,store,false,new ModFiles.Cancel(),progress,()->{},3,42,Runnable::run,(v,n)->require(!v&&n.isEmpty(),"consistent discarded catalog did not resume normal Play"));
+      }break;
+    }
     case "ownership-journal": {
       ModStore.Mod real=install(store,"real");File authority=new File(store.privateDir,"mods/committed-catalog.json"),copy=new File(store.root,"copied-managed");
       cloneTree(new File(store.root,real.id),copy);ModStore.Mod copied=real.copy();copied.data.put("id",copy.getName());Files.writeString(new File(copy,"mod.json").toPath(),ModFiles.json(copied.data));
@@ -112,7 +164,7 @@ public class ModStoreProbe {
         ByteArrayOutputStream messages=new ByteArrayOutputStream();PrintStream previous=System.err;int[] starts={0};
         try{
           System.setErr(new PrintStream(messages));
-          ModLaunch.start(s.privateDir,s,false,new ModFiles.Cancel(),progress,()->{},1,42,Runnable::run,()->starts[0]++);
+          ModLaunch.start(s.privateDir,s,false,new ModFiles.Cancel(),progress,()->{},1,42,Runnable::run,(v,n)->starts[0]++);
           ModScan.scan(s,null,new ModFiles.Cancel());
         }finally{System.setErr(previous);}
         boolean valid=kind.equals("valid");
@@ -135,7 +187,7 @@ public class ModStoreProbe {
       Files.delete(authority.toPath());Files.writeString(orphan.toPath(),"upgrade crash");
       new ModStore(game,store.privateDir,api).recover();require(orphan.exists()&&snapshot(copy).equals(before),"missing upgrade authority inferred ownership from disk");
       real=real.copy();real.data.put("name","app committed again");store.transaction(List.of(real),List.of());
-      ModLaunch.start(store.privateDir,store,false,new ModFiles.Cancel(),progress,()->{},1,42,Runnable::run,()->{});
+      ModLaunch.start(store.privateDir,store,false,new ModFiles.Cancel(),progress,()->{},1,42,Runnable::run,(v,n)->{});
       require(!orphan.exists()&&snapshot(copy).equals(before),"app commit failed to restore only its own cleanup authority");
       String deleted=real.id,tombstone=".deleting-"+ModFiles.newId();
       ModFiles.atomic(new File(store.root,".transaction.json"),ModFiles.json(ModFiles.map("committed",true,"records",List.of(),"installs",List.of(),"deletes",List.of(ModFiles.map("folder",deleted,"tombstone",tombstone)))));
@@ -176,7 +228,7 @@ public class ModStoreProbe {
       require(!orphan.exists(),"catalog ownership was lost after history pruning");
       for(File source:sources)require(snapshot(source).equals(before.get(source)),"recovery ignored installed source provenance "+source);
       File launchOrphan=new File(store.privateDir,ModFiles.TEMP_PREFIX+ModFiles.newId());Files.writeString(launchOrphan.toPath(),"crashed marker");
-      ModLaunch.start(store.privateDir,store,true,new ModFiles.Cancel(),progress,()->{},1,42,Runnable::run,()->{});
+      ModLaunch.start(store.privateDir,store,true,new ModFiles.Cancel(),progress,()->{},1,42,Runnable::run,(v,n)->{});
       require(!launchOrphan.exists(),"launch recovery retained its own orphan");
       for(File source:sources)require(snapshot(source).equals(before.get(source)),"launch recovery changed source "+source);break;
     }
@@ -209,7 +261,7 @@ public class ModStoreProbe {
       for(boolean symbolic:List.of(true,false)){
         File outside=new File(game,symbolic?"outside-sym":"outside-hard");Files.writeString(outside.toPath(),"outside must not change");
         List<File> targets=List.of(new File(store.root,"active.txt"),new File(store.root,".candidate.txt"),new File(store.root,".transaction.json"),
-          new File(game,"mods/.migration.json"),new File(store.privateDir,"mods/adopted-sources.json"),new File(store.privateDir,"mods/committed-catalog.json"),new File(store.privateDir,"mods-boot-in-progress"),new File(store.privateDir,"mods-last-launch"),
+          new File(game,"mods/.migration.json"),new File(store.privateDir,"mods/adopted-sources.json"),new File(store.privateDir,"mods/committed-catalog.json"),new File(store.privateDir,"mods/quarantined-ids.json"),new File(store.privateDir,"mods-boot-in-progress"),new File(store.privateDir,"mods-last-launch"),
           new File(store.root,"staged/mod.json"),new File(store.root,"staged/inventory.json"),new File(store.root,"staged/candidate.txt"),new File(store.root,"staged/base/romfs/manifest.tsv"),new File(store.root,"staged/source.zip"));
         for(File target:targets){
           traps(target,outside,symbolic);trap(target,outside,symbolic);
@@ -582,7 +634,7 @@ public class ModStoreProbe {
     }
     case "launch": {
       install(store,"launch"); File files=new File(game,"private"); files.mkdirs(); int[] starts={0};
-      ModLaunch.start(files,store,false,new ModFiles.Cancel(),progress,()->{},1,42,Runnable::run,()-> {
+      ModLaunch.start(files,store,false,new ModFiles.Cancel(),progress,()->{},1,42,Runnable::run,(v,n)-> {
         require(new File(store.root,"active.txt").isFile(),"start raced publication");
         require(new File(files,"mods-boot-in-progress").isFile(),"start raced crash marker"); starts[0]++;
       });
@@ -592,10 +644,10 @@ public class ModStoreProbe {
       Files.writeString(new File(files,"mods-boot-ok").toPath(),"TOTKMODS1\t"+revision+"\n"); require(!ModLaunch.interrupted(files),"ready signal ignored");
       require(!ModLaunch.pending(files,store,store.load()),"launched revision still pending");
       api.accept=false;
-      try { ModLaunch.start(files,store,false,new ModFiles.Cancel(),progress,()->{},2,42,Runnable::run,()->starts[0]++); throw new AssertionError("failed preflight launched"); } catch(ModFiles.Invalid expected) {}
+      try { ModLaunch.start(files,store,false,new ModFiles.Cancel(),progress,()->{},2,42,Runnable::run,(v,n)->starts[0]++); throw new AssertionError("failed preflight launched"); } catch(ModFiles.Invalid expected) {}
       require(starts[0]==1,"stale plan started");
       try { ModLaunch.locked(files,()-> { throw new IOException("pending start"); },()-> { throw new AssertionError("locked mutation ran"); }); throw new AssertionError("gate ignored"); } catch(IOException expected) {}
-      api.accept=true; ModLaunch.start(files,store,true,new ModFiles.Cancel(),progress,()->{},3,42,Runnable::run,()->starts[0]++);
+      api.accept=true; ModLaunch.start(files,store,true,new ModFiles.Cancel(),progress,()->{},3,42,Runnable::run,(v,n)->starts[0]++);
       require(starts[0]==2&&!new File(files,"mods-boot-in-progress").exists()&&store.load().get(0).enabled(),"vanilla changed persistent selection");
       break;
     }
@@ -608,7 +660,7 @@ public class ModStoreProbe {
           main.execute(()->{require(GameLock.check(files,false).free(),"refresh saw a premature launch marker");checked.countDown();});
           main.execute(task);
         };
-        Future<?> launch=worker.submit(()->{try {ModLaunch.start(files,store,false,new ModFiles.Cancel(),progress,()->{},1,42,handoff,()->{
+        Future<?> launch=worker.submit(()->{try {ModLaunch.start(files,store,false,new ModFiles.Cancel(),progress,()->{},1,42,handoff,(v,n)->{
           require(checked.getCount()==0,"launch bypassed preceding main refresh");starts[0]++;
         });}catch(IOException error){throw new UncheckedIOException(error);}});
         launch.get(5,TimeUnit.SECONDS);require(starts[0]==1,"main-thread check blocked launch");
@@ -742,6 +794,13 @@ class ModStoreTests(unittest.TestCase):
 
     def test_cleanup_ownership_requires_private_app_commit_authority(self):
         for mode in ('ownership-authority', 'ownership-journal'):
+            with self.subTest(mode=mode):
+                result = subprocess.run(['java', *JAVA_FLAGS, '-cp', str(self.classes), 'com.aure.totk.setup.ModStoreProbe', mode,
+                                         tempfile.mkdtemp(dir=self.work)], capture_output=True, text=True, timeout=15)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_delete_links_and_recover_unfinished_changes_without_data_loss(self):
+        for mode in ('delete-links', 'journal-preflight', 'recovery-retry', 'recovery-discard', 'recovery-malformed'):
             with self.subTest(mode=mode):
                 result = subprocess.run(['java', *JAVA_FLAGS, '-cp', str(self.classes), 'com.aure.totk.setup.ModStoreProbe', mode,
                                          tempfile.mkdtemp(dir=self.work)], capture_output=True, text=True, timeout=15)

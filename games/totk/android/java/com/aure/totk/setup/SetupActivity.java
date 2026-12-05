@@ -910,7 +910,10 @@ public final class SetupActivity extends Activity implements SetupService.Listen
                 };
                 ModLaunch.start(getFilesDir(), store, vanilla, new ModFiles.Cancel(), (p, b, n, d) -> {}, gate,
                         System.currentTimeMillis(), android.os.Process.myPid(), task -> main.post(task),
-                        () -> GameLaunch.start(this, vanilla));
+                        (effectiveVanilla, notice) -> {
+                            if (!notice.isEmpty()) android.widget.Toast.makeText(this, notice, android.widget.Toast.LENGTH_LONG).show();
+                            GameLaunch.start(this, effectiveVanilla);
+                        });
             } catch (IOException | RuntimeException failure) { error = failure.getMessage(); }
             String failedMods = error;
             main.post(() -> {

@@ -222,6 +222,13 @@ require it.** Preparation does not bypass a patch refusal.
 user-mod overrides. Built-in port features remain enabled. Your enable switches, options and order
 are unchanged; the next ordinary start uses them again.
 
+If an interrupted mod change cannot be finished, Play keeps its recovery record and starts
+**without mods once**, with a notice. Open **Mods** for the failed step and **Retry** after fixing the
+storage/folder problem. **Discard unfinished change** requires confirmation: it preserves the
+unfinished record and staged/backup files aside, and keeps affected mods out of the plan.
+Use **Details → Revalidate installed files** to check their metadata, game files and patches before
+they can run again. A failed check leaves the mod quarantined; replace or delete damaged content.
+
 An interrupted-start warning means the previous modded launch did not reach its first successfully
 presented frame; it does **not** prove a mod caused the interruption. Try the one-time vanilla start,
 then review **Conflicts / Copy diagnostics**, disable suspect mods and test them one at a time.

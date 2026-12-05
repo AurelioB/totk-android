@@ -7,6 +7,12 @@ import java.util.Locale;
 final class Strings {
     static final String MODS = "Mods";
     static final String MODS_BLOCKED = "The mod plan could not be started";
+    static final String MODS_RECOVERY = "Mod changes couldn't be finished";
+    static final String MODS_RECOVERY_DISCARD = "Discard unfinished change";
+    static final String MODS_RECOVERY_DISCARD_HINT = "Keep staged/backup files aside. Affected mods remain off until their installed files are revalidated.";
+    static final String MODS_RECOVERY_DISCARDED = "Unfinished change discarded. Mods remain off until revalidated in Details.";
+    static final String MODS_REVALIDATE = "Revalidate installed files";
+    static final String MODS_REVALIDATE_HINT = "Check all installed game files, patches and metadata before allowing this mod into the plan again.";
     static final String MODS_VANILLA = "Start without mods once";
     static final String MODS_VANILLA_HINT = "Keeps built-in port patches; does not change your mods, options, or order";
     static final String MODS_NEXT = "Next start";

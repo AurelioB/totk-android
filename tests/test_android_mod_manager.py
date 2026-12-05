@@ -19,7 +19,7 @@ class StorageLocation { static File gameDir(Context c){return c.game;} static Fi
 class InstallState { static boolean allowed=true; static GameLock.Result gameState(Context c){return allowed?GameLock.check(c.files,false):new GameLock.Result(GameLock.State.GAME,"game owns slot");} }
 class SetupService { static class Status {boolean running;} static final Status status=new Status(); static int started,stopped; static void startModWork(Context c,Uri u){started++;} static void stopModWork(){stopped++;} }
 class Inputs { static class Item {String name; Item(String n){name=n;}} static Item describe(Object r,Uri u){return new Item(u.name);} }
-class Strings { static final String MODS_NEXT="Next start",MODS_CANCELLED="Cancelled",MODS_SAFETY_PREPARING="Preparing safety",MODS_ADOPTED="Imported. The original folder is still in %s; you can delete it with a file manager."; }
+class Strings { static final String MODS_NEXT="Next start",MODS_CANCELLED="Cancelled",MODS_SAFETY_PREPARING="Preparing safety",MODS_RECOVERY_DISCARDED="Discarded; revalidate",MODS_ADOPTED="Imported. The original folder is still in %s; you can delete it with a file manager."; }
 class ModNative extends ModStoreProbe.Api { ModNative(Object... context) {} }
 class ModDocuments {
  static boolean fail,block,zip; static CountDownLatch entered=new CountDownLatch(1),release=new CountDownLatch(1);
@@ -49,7 +49,17 @@ public class ModManagerProbe {
   File game=new File(args[1]);ModStoreProbe.base(game);File files=new File(game,"private");files.mkdirs();Context c=new Context(game,files);
   ModStoreProbe.Api api=new ModStoreProbe.Api();ModManager.nativeApi=api;ModStore store=new ModStore(game,files,api);ModStore.Mod old=ModStoreProbe.install(store,"existing");
   try {
-   if(args[0].equals("scan-limit")){
+   if(args[0].equals("recovery-retry")||args[0].equals("recovery-discard")){
+    List<ModStore.Mod> affected=ModStoreProbe.partialJournal(store);ModManager.load(c);flush();
+    require(!ModManager.ok&&!ModManager.recoveryError.isEmpty()&&new File(store.root,".transaction.json").isFile(),"manager hid or discarded the unfinished decision");
+    if(args[0].equals("recovery-retry")){
+      java.nio.file.Files.delete(new File(store.root,".installing-"+affected.get(1).id).toPath());ModStoreProbe.cloneTree(new File(store.root,affected.get(1).id),new File(store.root,".installing-"+affected.get(1).id));
+      ModManager.retryRecovery(c);flush();require(ModManager.ok&&ModManager.recoveryError.isEmpty()&&ModManager.catalog.size()==3,"Retry did not reload the finished catalog");
+    }else{
+      ModManager.discardRecovery(c);flush();require(ModManager.ok&&ModManager.recoveryError.isEmpty()&&ModManager.catalog.stream().filter(m->m.recoveryQuarantined).count()==2&&ModManager.catalog.stream().filter(m->m.id.equals(old.id)).findFirst().orElseThrow().enabled(),"Discard did not isolate the affected IDs");
+      ModManager.revalidate(c,affected.get(0).id);flush();require(ModManager.ok&&ModManager.catalog.stream().filter(m->m.recoveryQuarantined).count()==1,"Revalidate did not restore a checked mod");
+    }
+   }else if(args[0].equals("scan-limit")){
     for(int i=256;i>=0;i--){File f=new File(store.root,String.format("drop-%03d/romfs/file",i));f.getParentFile().mkdirs();java.nio.file.Files.writeString(f.toPath(),"new");}
     ModManager.load(c);flush();require(ModManager.ok&&ModManager.folders.size()==256&&ModManager.scanWarning.contains("More folders not shown"),"manager lost partial scan results/warning");
     for(ModScan.Folder folder:ModManager.folders)ModFiles.delete(folder.directory);
@@ -130,7 +140,7 @@ class ModManagerTests(unittest.TestCase):
                        check=True, text=True, timeout=30)
 
     def test_worker_flows_and_refusals(self):
-        for mode in ('scan', 'scan-limit', 'adopt-preflight', 'draft', 'provider', 'cancel', 'cancel-zip', 'required', 'preflight', 'gate', 'storage', 'install'):
+        for mode in ('recovery-retry', 'recovery-discard', 'scan', 'scan-limit', 'adopt-preflight', 'draft', 'provider', 'cancel', 'cancel-zip', 'required', 'preflight', 'gate', 'storage', 'install'):
             with self.subTest(mode=mode):
                 result = subprocess.run(['java', *JAVA_FLAGS, '-cp', str(self.classes), 'com.aure.totk.setup.ModManagerProbe', mode,
                                          tempfile.mkdtemp(dir=self.work)], capture_output=True, text=True, timeout=20)

@@ -19,6 +19,7 @@ final class ModManager {
     static volatile List<ModStore.Mod> catalog = Collections.emptyList();
     static volatile List<ModScan.Folder> folders = Collections.emptyList();
     static volatile String scanWarning = "";
+    static volatile String recoveryError = "";
     static volatile File inbox;
     static volatile File importedSource;
     static ModStore.Native nativeApi;
@@ -41,6 +42,7 @@ final class ModManager {
             catalog = store.load();
             if (inbox != null) ModFiles.mkdir(inbox);
             scanFolders(store, token);
+            recoveryError = "";
         });
     }
     static synchronized boolean run(Context owner, String label, boolean mutation, Uri source, Task task) {
@@ -67,7 +69,10 @@ final class ModManager {
                 if (mutation) ModLaunch.locked(context.getFilesDir(), gate, () -> { task.run(store, token, PROGRESS); gate.check(); return null; });
                 else task.run(store, token, PROGRESS);
                 selected = game; storage = identity;
-            } catch (IOException | RuntimeException error) { failed = token.cancelled() ? Strings.MODS_CANCELLED + " · " + label : label + ": " + error.getMessage(); }
+            } catch (IOException | RuntimeException error) {
+                if (error instanceof ModStore.Recovery) { recoveryError = error.getMessage(); catalog = Collections.emptyList(); folders = Collections.emptyList(); }
+                failed = token.cancelled() ? Strings.MODS_CANCELLED + " · " + label : label + ": " + error.getMessage();
+            }
             synchronized (ModManager.class) { busy = false; cancel = null; ok = failed == null; message = failed == null ? completion.isEmpty() ? label + " · " + Strings.MODS_NEXT : completion : failed; generation++; }
             if (mutation) SetupService.stopModWork();
         });
@@ -78,6 +83,16 @@ final class ModManager {
         folders = result.folders; scanWarning = result.warning;
     }
     static void scan(Context context) { load(context); }
+    static void retryRecovery(Context context) { load(context); }
+    static void discardRecovery(Context context) {
+        run(context, "Discarding unfinished mod change", true, null, (store, token, progress) -> {
+            store.discardRecovery(); catalog = store.load(); recoveryError = ""; folders = Collections.emptyList();
+            completion = Strings.MODS_RECOVERY_DISCARDED;
+        });
+    }
+    static void revalidate(Context context, String id) {
+        run(context, "Revalidating mod", true, null, (store, token, progress) -> { store.revalidate(id, token, progress); catalog = store.load(); });
+    }
     static void adopt(Context owner, ModScan.Folder folder, boolean confirmed) {
         if (pending() || !confirmed) return;
         diagnostics = Collections.emptyMap();
