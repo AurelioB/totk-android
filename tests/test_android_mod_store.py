@@ -78,6 +78,72 @@ public class ModStoreProbe {
  public static void main(String[] args) throws Exception {
    File game=new File(args[1]); base(game); Api api=new Api(); ModStore store=new ModStore(game,new File(game,"private"),api);
    switch(args[0]) {
+    case "ownership-journal": {
+      ModStore.Mod real=install(store,"real");File authority=new File(store.privateDir,"mods/committed-catalog.json"),copy=new File(store.root,"copied-managed");
+      cloneTree(new File(store.root,real.id),copy);ModStore.Mod copied=real.copy();copied.data.put("id",copy.getName());Files.writeString(new File(copy,"mod.json").toPath(),ModFiles.json(copied.data));
+      File attachment=new File(copy,ModFiles.TEMP_PREFIX+"x");Files.writeString(attachment.toPath(),"user attachment");
+      Map<String,Object> forged=ModFiles.map("committed",true,"records",List.of(copied.data),"installs",List.of(),"deletes",List.of());File journal=new File(store.root,".transaction.json");
+      ModFiles.atomic(journal,ModFiles.json(forged));store.recover();
+      require(Files.readString(attachment.toPath()).equals("user attachment"),"user-placeable journal manufactured cleanup authority");
+      Map<String,Object> privateState=ModFiles.read(authority);privateState.put("pending",ModFiles.sha(ModFiles.json(forged)));ModFiles.atomic(authority,ModFiles.json(privateState));
+      forged.put("committed",false);ModFiles.atomic(journal,ModFiles.json(forged));store.recover();
+      forged.put("committed",true);ModFiles.atomic(journal,ModFiles.json(forged));store.recover();
+      require(Files.readString(attachment.toPath()).equals("user attachment"),"aborted private intent remained usable for public replay");
+      Map<String,Object> pendingData=real.copy().data;pendingData.put("id",ModFiles.newId());ModStore.Mod pending=new ModStore.Mod(pendingData);File incoming=new File(store.root,".installing-"+pending.id);
+      cloneTree(new File(store.root,real.id),incoming);Files.writeString(new File(incoming,"mod.json").toPath(),ModFiles.json(pending.data));
+      String temp=ModFiles.TEMP_PREFIX+ModFiles.newId();Files.writeString(new File(incoming,temp).toPath(),"crash after app commit");
+      Map<String,Object> committed=ModFiles.map("committed",true,"records",List.of(pending.data),"installs",List.of(pending.id),"deletes",List.of());
+      privateState=ModFiles.read(authority);privateState.put("pending",ModFiles.sha(ModFiles.json(committed)));ModFiles.atomic(authority,ModFiles.json(privateState));ModFiles.atomic(journal,ModFiles.json(committed));
+      new ModStore(game,store.privateDir,api).recover();
+      require(new File(store.root,pending.id+"/mod.json").isFile()&&!new File(store.root,pending.id+"/"+temp).exists()&&attachment.isFile(),"private app intent did not survive journal replay");break;
+    }
+    case "advisory-provenance": {
+      for(String kind:List.of("history","history-row","adoption","adoption-journal","valid")){
+        File child=new File(game,kind);base(child);ModStore s=new ModStore(child,new File(child,"private"),api);ModStore.Mod mod=install(s,"launch");
+        File history=new File(s.privateDir,"mods/adopted-sources.json"),metadata=new File(s.root,mod.id+"/mod.json");
+        if(kind.equals("history"))ModFiles.atomic(history,"{broken");
+        if(kind.equals("history-row"))ModFiles.atomic(history,ModFiles.json(ModFiles.map("schema",1L,"records",List.of(ModFiles.map("source",child.getPath())))));
+        if(kind.startsWith("adoption")){
+          ModFiles.object(mod.data.get("source")).put("adoption",ModFiles.map());ModFiles.atomic(metadata,ModFiles.json(mod.data));
+          if(kind.endsWith("journal"))ModFiles.atomic(new File(s.root,".transaction.json"),ModFiles.json(ModFiles.map("committed",true,"records",List.of(mod.data),"installs",List.of(mod.id))));
+        }
+        File orphan=new File(s.root,mod.id+"/"+ModFiles.TEMP_PREFIX+ModFiles.newId()),rootOrphan=new File(s.root,ModFiles.TEMP_PREFIX+ModFiles.newId()),launchOrphan=new File(s.privateDir,ModFiles.TEMP_PREFIX+ModFiles.newId());
+        for(File temp:List.of(orphan,rootOrphan,launchOrphan))Files.writeString(temp.toPath(),"crash");
+        ByteArrayOutputStream messages=new ByteArrayOutputStream();PrintStream previous=System.err;int[] starts={0};
+        try{
+          System.setErr(new PrintStream(messages));
+          ModLaunch.start(s.privateDir,s,false,new ModFiles.Cancel(),progress,()->{},1,42,Runnable::run,()->starts[0]++);
+          ModScan.scan(s,null,new ModFiles.Cancel());
+        }finally{System.setErr(previous);}
+        boolean valid=kind.equals("valid");
+        require(starts[0]==1&&Files.readString(new File(s.root,"active.txt").toPath()).contains("\nromfs\t"+mod.id+"\t"),"normal modded Play did not publish/start with "+kind);
+        require(orphan.exists()==!valid&&!rootOrphan.exists()&&!launchOrphan.exists(),"advisory failure did not conservatively scope temp recovery for "+kind);
+        long warnings=messages.toString().lines().filter(line->line.contains("Mods: advisory provenance unavailable")).count();
+        require(warnings==(valid?0:1),"advisory provenance was not logged once for "+kind+": "+messages);
+        if(!valid){
+          Files.deleteIfExists(history.toPath());ModFiles.object(mod.data.get("source")).remove("adoption");ModFiles.atomic(metadata,ModFiles.json(mod.data));
+          s.publish(false,new ModFiles.Cancel(),progress);require(!orphan.exists(),"repaired provenance did not restore reclamation");
+        }
+      }break;
+    }
+    case "ownership-authority": {
+      ModStore.Mod real=install(store,"real");File realDir=new File(store.root,real.id),copy=new File(store.root,"copied-managed");
+      cloneTree(realDir,copy);ModStore.Mod copied=real.copy();copied.data.put("id",copy.getName());Files.writeString(new File(copy,"mod.json").toPath(),ModFiles.json(copied.data));
+      Files.writeString(new File(copy,ModFiles.TEMP_PREFIX+"x").toPath(),"hand-placed attachment");Map<String,String> before=snapshot(copy);
+      File orphan=new File(realDir,ModFiles.TEMP_PREFIX+ModFiles.newId()),authority=new File(store.privateDir,"mods/committed-catalog.json");Files.writeString(orphan.toPath(),"crash");
+      store.recover();require(!orphan.exists()&&snapshot(copy).equals(before),"private ownership trusted a copied managed package");
+      Files.delete(authority.toPath());Files.writeString(orphan.toPath(),"upgrade crash");
+      new ModStore(game,store.privateDir,api).recover();require(orphan.exists()&&snapshot(copy).equals(before),"missing upgrade authority inferred ownership from disk");
+      real=real.copy();real.data.put("name","app committed again");store.transaction(List.of(real),List.of());
+      ModLaunch.start(store.privateDir,store,false,new ModFiles.Cancel(),progress,()->{},1,42,Runnable::run,()->{});
+      require(!orphan.exists()&&snapshot(copy).equals(before),"app commit failed to restore only its own cleanup authority");
+      String deleted=real.id,tombstone=".deleting-"+ModFiles.newId();
+      ModFiles.atomic(new File(store.root,".transaction.json"),ModFiles.json(ModFiles.map("committed",true,"records",List.of(),"installs",List.of(),"deletes",List.of(ModFiles.map("folder",deleted,"tombstone",tombstone)))));
+      ModFiles.move(realDir,new File(store.root,tombstone)); // Crash after rename, before private ownership removal.
+      store.recover();require(!new File(store.root,tombstone).exists(),"delete replay did not finish cleanup");
+      cloneTree(copy,realDir);copied.data.put("id",deleted);Files.writeString(new File(realDir,"mod.json").toPath(),ModFiles.json(copied.data));Map<String,String> recreated=snapshot(realDir);
+      store.recover();require(snapshot(realDir).equals(recreated)&&snapshot(copy).equals(before),"durable deletion left cleanup authority over a recreated hand-placed copy");break;
+    }
     case "temp-source-ownership": {
       File original=new File(store.root,"retained-source"),file=new File(original,"romfs/file");file.getParentFile().mkdirs();Files.writeString(file.toPath(),"original");
       ModStore.Mod installed=adopt(store,original,null);
@@ -129,7 +195,7 @@ public class ModStoreProbe {
       Map<String,String> outsideBefore=snapshot(outside.getParentFile());
       store.adoptedSources();File historyDir=new File(store.privateDir,"mods");
       require(Arrays.stream(historyDir.list()).noneMatch(n->n.startsWith(ModFiles.TEMP_PREFIX)),"history load retained crashed temps");
-      require(historyDir.list().length==1&&new File(historyDir,"adopted-sources.json").length()<=ModFiles.JSON_LIMIT,"crashed history copies escaped its one-file bound");
+      require(new File(historyDir,"adopted-sources.json").length()<=ModFiles.JSON_LIMIT,"crashed history copies escaped its one-file bound");
       store.recover();
       for(File dir:directories.subList(0,3))require(Arrays.stream(dir.list()).noneMatch(n->n.startsWith(ModFiles.TEMP_PREFIX)),"catalog recovery retained crashed temps in "+dir);
       ModLaunch.locked(store.privateDir,()->{},()->{
@@ -143,7 +209,7 @@ public class ModStoreProbe {
       for(boolean symbolic:List.of(true,false)){
         File outside=new File(game,symbolic?"outside-sym":"outside-hard");Files.writeString(outside.toPath(),"outside must not change");
         List<File> targets=List.of(new File(store.root,"active.txt"),new File(store.root,".candidate.txt"),new File(store.root,".transaction.json"),
-          new File(game,"mods/.migration.json"),new File(store.privateDir,"mods/adopted-sources.json"),new File(store.privateDir,"mods-boot-in-progress"),new File(store.privateDir,"mods-last-launch"),
+          new File(game,"mods/.migration.json"),new File(store.privateDir,"mods/adopted-sources.json"),new File(store.privateDir,"mods/committed-catalog.json"),new File(store.privateDir,"mods-boot-in-progress"),new File(store.privateDir,"mods-last-launch"),
           new File(store.root,"staged/mod.json"),new File(store.root,"staged/inventory.json"),new File(store.root,"staged/candidate.txt"),new File(store.root,"staged/base/romfs/manifest.tsv"),new File(store.root,"staged/source.zip"));
         for(File target:targets){
           traps(target,outside,symbolic);trap(target,outside,symbolic);
@@ -203,7 +269,7 @@ public class ModStoreProbe {
       File historyDir=new File(store.privateDir,"mods");
       for(int crash=0;crash<3;crash++)Files.write(new File(historyDir,ModFiles.TEMP_PREFIX+ModFiles.newId()).toPath(),new byte[ModFiles.JSON_LIMIT]);
       records=store.adoptedSources();
-      require(records.size()==512&&historyDir.list().length==1&&new File(historyDir,"adopted-sources.json").length()<=ModFiles.JSON_LIMIT&&!new File(store.root,".adopted-sources").exists(),"crashed snapshots escaped the bounded single private history file");break;
+      require(records.size()==512&&Arrays.stream(historyDir.list()).noneMatch(n->n.startsWith(ModFiles.TEMP_PREFIX))&&new File(historyDir,"adopted-sources.json").length()<=ModFiles.JSON_LIMIT&&!new File(store.root,".adopted-sources").exists(),"crashed snapshots escaped the bounded single private history file");break;
     }
     case "adopt-migration": {
       for(boolean fail:List.of(false,true)){
@@ -356,7 +422,8 @@ public class ModStoreProbe {
     }
     case "adopt-persist-reopen": {
       File source=new File(store.root,"hand placed");Map<String,String> before=snapshot(source);
-      store.recover();require(store.load().size()==1&&ModScan.scan(store,null,new ModFiles.Cancel()).folders.isEmpty(),"fresh process forgot adopted source");
+      File orphan=new File(store.root,store.load().get(0).id+"/"+ModFiles.TEMP_PREFIX+ModFiles.newId());Files.writeString(orphan.toPath(),"crashed installed metadata");
+      store.recover();require(!orphan.exists()&&store.load().size()==1&&ModScan.scan(store,null,new ModFiles.Cancel()).folders.isEmpty(),"fresh process forgot adopted source or private cleanup authority");
       store.delete(store.load().get(0));store.recover();
       require(ModScan.scan(new ModStore(game,store.privateDir,api),null,new ModFiles.Cancel()).folders.isEmpty()&&snapshot(source).equals(before),"fresh process/delete forgot or mutated source");break;
     }
@@ -667,6 +734,18 @@ class ModStoreTests(unittest.TestCase):
         result = subprocess.run(['java', *JAVA_FLAGS, '-cp', str(self.classes), 'com.aure.totk.setup.ModStoreProbe', 'temp-source-ownership',
                                  tempfile.mkdtemp(dir=self.work)], capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_advisory_provenance_never_blocks_normal_play(self):
+        result = subprocess.run(['java', *JAVA_FLAGS, '-cp', str(self.classes), 'com.aure.totk.setup.ModStoreProbe', 'advisory-provenance',
+                                 tempfile.mkdtemp(dir=self.work)], capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_cleanup_ownership_requires_private_app_commit_authority(self):
+        for mode in ('ownership-authority', 'ownership-journal'):
+            with self.subTest(mode=mode):
+                result = subprocess.run(['java', *JAVA_FLAGS, '-cp', str(self.classes), 'com.aure.totk.setup.ModStoreProbe', mode,
+                                         tempfile.mkdtemp(dir=self.work)], capture_output=True, text=True, timeout=15)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_adoption_retention_and_migration(self):
         for mode in ('adopt-bound', 'adopt-migration', 'adopt-upgrade'):

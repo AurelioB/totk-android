@@ -62,11 +62,7 @@ final class ModScan {
         boolean more = false;
         Map<String, Map<String, Object>> adopted = store.adoptedSources();
         Set<String> imported = new HashSet<>();
-        for (ModStore.Mod mod : store.load()) {
-            Object source = mod.data.get("source"); if (!(source instanceof Map)) continue;
-            Object state = ModFiles.object(source).get("adoption");
-            if (state instanceof Map) imported.add(ModFiles.string(ModFiles.object(state), "source"));
-        }
+        for (ModStore.Mod mod : store.load()) { String source = store.adoptedSource(mod); if (source != null) imported.add(source); }
         for (File parent : inbox == null ? List.of(store.root) : List.of(store.root, inbox)) {
             if (!parent.exists()) continue;
             key(parent);

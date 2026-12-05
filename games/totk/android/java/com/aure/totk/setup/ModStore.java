@@ -48,6 +48,7 @@ final class ModStore {
     final File game, root, privateDir;
     final Native nativeApi;
     private java.nio.channels.FileChannel migrationLog;
+    private boolean advisoryUnavailable;
     ModStore(File game, File privateDir, Native nativeApi) { this.game = game; this.privateDir = privateDir; root = new File(game, "mods/v143"); this.nativeApi = nativeApi; }
     List<Mod> load() throws IOException {
         List<Mod> mods = new ArrayList<>(); if (!root.exists()) return mods;
@@ -126,14 +127,43 @@ final class ModStore {
     private static void digest(String s) throws IOException { if (!s.matches("[0-9a-f]{64}")) throw new ModFiles.Invalid("metadata", "Invalid digest"); }
     static final int MAX_ADOPTED_SOURCES = 512;
     private File adoptionFile() throws IOException { return ModFiles.child(privateDir, "mods/adopted-sources.json"); }
+    private void advisoryFailure(IOException invalid) {
+        if (!advisoryUnavailable) GameLock.logger.log("Mods: advisory provenance unavailable; installed temporary cleanup skipped: " + invalid.getMessage());
+        advisoryUnavailable = true;
+    }
+    private static String sourcePath(Map<String, Object> state) throws IOException {
+        String source = ModFiles.string(state, "source");
+        try { if (!Path.of(source).isAbsolute()) throw new ModFiles.Invalid("metadata", "Source path is not absolute"); }
+        catch (InvalidPathException invalid) { throw new ModFiles.Invalid("metadata", "Invalid source path"); }
+        return source;
+    }
+    private static Map<String, Object> adoptionState(Object value) throws IOException {
+        Map<String, Object> state = ModFiles.object(value);
+        sourcePath(state); ModFiles.string(state, "identity"); ModFiles.string(state, "summary"); return state;
+    }
+    String adoptedSource(Mod mod) {
+        Object provenance = mod.data.get("source");
+        if (!(provenance instanceof Map)) return null;
+        Object adoption = ((Map<?, ?>) provenance).get("adoption"); if (adoption == null) return null;
+        try { return sourcePath(ModFiles.object(adoption)); }
+        catch (IOException invalid) { advisoryFailure(invalid); return null; }
+    }
     /** Oldest first, at most 512 records / 1 MiB. Prune vanished paths before evicting the oldest.
      * Evicted paths are new sources again; installed provenance supplies only an "imported before" note. */
     Map<String, Map<String, Object>> adoptedSources() throws IOException {
+        try { return readAdoptedSources(); }
+        catch (IOException invalid) { advisoryFailure(invalid); return Collections.emptyMap(); }
+    }
+    private Map<String, Map<String, Object>> readAdoptedSources() throws IOException {
         File file = adoptionFile(); ModFiles.reclaimTemps(file.getParentFile());
         Map<String, Map<String, Object>> states = new LinkedHashMap<>();
-        if (file.exists()) for (Object value : ModFiles.list(ModFiles.read(file).get("records"))) {
-            Map<String, Object> state = ModFiles.object(value);
-            states.put(ModFiles.string(state, "source"), state);
+        if (file.exists()) {
+            Map<String, Object> data = ModFiles.read(file);
+            if (ModFiles.number(data, "schema") != 1) throw new ModFiles.Invalid("metadata", "Unknown source history schema");
+            for (Object value : ModFiles.list(data.get("records"))) {
+                Map<String, Object> state = adoptionState(value);
+                states.put(sourcePath(state), state);
+            }
         }
         // Upgrade the previous game-folder records once, retaining the newest bounded subset.
         File legacy = ModFiles.child(root, ".adopted-sources"); boolean upgrade = legacy.exists();
@@ -143,8 +173,8 @@ final class ModStore {
             try (DirectoryStream<Path> entries = Files.newDirectoryStream(legacy.toPath(), "*.json")) {
                 for (Path path : entries) {
                     if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) continue;
-                    Map<String, Object> state = ModFiles.read(path.toFile());
-                    if (Files.notExists(Path.of(ModFiles.string(state, "source")), LinkOption.NOFOLLOW_LINKS)) continue;
+                    Map<String, Object> state = adoptionState(ModFiles.read(path.toFile()));
+                    if (Files.notExists(Path.of(sourcePath(state)), LinkOption.NOFOLLOW_LINKS)) continue;
                     newest.add(new AbstractMap.SimpleImmutableEntry<>(path.toFile(), state)); if (newest.size() > MAX_ADOPTED_SOURCES) newest.poll();
                 }
             }
@@ -166,30 +196,91 @@ final class ModStore {
         while (states.size() > MAX_ADOPTED_SOURCES || bytes + 32 > ModFiles.JSON_LIMIT) { String source = oldest.next(); bytes -= sizes.get(source); oldest.remove(); }
         ModFiles.atomic(adoptionFile(), ModFiles.json(ModFiles.map("schema", 1L, "records", new ArrayList<>(states.values()))));
     }
-    private void recordAdoptions(List<Object> records, List<Object> installs) throws IOException {
+    private void recordAdoptions(List<Object> records, List<Object> installs) {
+        try { recordAdoptionsChecked(records, installs); }
+        catch (IOException invalid) { advisoryFailure(invalid); }
+    }
+    private void recordAdoptionsChecked(List<Object> records, List<Object> installs) throws IOException {
         Map<String, Map<String, Object>> states = null; Set<String> recorded = new HashSet<>(); boolean changed = false;
         for (Object value : records) {
             if (!installs.contains(ModFiles.object(value).get("id"))) continue;
             Object adoption = ModFiles.object(ModFiles.object(value).get("source")).get("adoption");
             if (adoption == null) continue;
-            Map<String, Object> state = ModFiles.object(adoption); String source = ModFiles.string(state, "source");
+            Map<String, Object> state = adoptionState(adoption); String source = sourcePath(state);
             if (!recorded.add(source)) continue;
-            ModFiles.string(state, "identity"); ModFiles.string(state, "summary");
             if (states == null) states = adoptedSources();
+            if (advisoryUnavailable) return; // Never replace unreadable advisory history with an empty snapshot.
             Map<String, Object> previous = states.get(source);
             if (previous == null || !ModFiles.json(previous).equals(ModFiles.json(state))) { states.remove(source); states.put(source, state); changed = true; }
         }
         if (changed) writeAdoptions(states);
     }
+    private File committedFile() throws IOException { return ModFiles.child(privateDir, "mods/committed-catalog.json"); }
+    private static final class Ownership {
+        final Set<String> ids; final String pending;
+        Ownership(Set<String> ids, String pending) { this.ids = ids; this.pending = pending; }
+    }
+    private Ownership committedCatalog() {
+        Set<String> ids = new LinkedHashSet<>();
+        try {
+            File file = committedFile(); if (!file.exists()) return new Ownership(ids, null);
+            Map<String, Object> data = ModFiles.read(file);
+            if (ModFiles.number(data, "schema") != 1) throw new ModFiles.Invalid("metadata", "Unknown private catalog schema");
+            // One bounded authority record for the selected store. A different store has no inherited authority.
+            if (!game.getCanonicalPath().equals(ModFiles.string(data, "gameDir"))) return new Ownership(ids, null);
+            List<Object> saved = ModFiles.list(data.get("ids"));
+            if (saved.size() > 256) throw new ModFiles.Invalid("metadata", "Private catalog exceeds 256 IDs");
+            for (Object value : saved) {
+                if (!(value instanceof String)) throw new ModFiles.Invalid("metadata", "Invalid private catalog ID");
+                String id = (String) value; ModFiles.id(id); ids.add(id);
+            }
+            Object pending = data.get("pending");
+            if (pending != null) { if (!(pending instanceof String)) throw new ModFiles.Invalid("metadata", "Invalid private commit"); digest((String) pending); }
+            return new Ownership(ids, (String) pending);
+        } catch (IOException invalid) { advisoryFailure(invalid); return new Ownership(new LinkedHashSet<>(), null); }
+    }
+    private void writeCommittedIds(Set<String> ids, String pending) throws IOException {
+        if (ids.size() > 256) throw new ModFiles.Invalid("too_many", "Private catalog exceeds 256 IDs");
+        Map<String, Object> data = ModFiles.map("schema", 1L, "gameDir", game.getCanonicalPath(), "ids", new ArrayList<>(ids));
+        if (pending != null) data.put("pending", pending);
+        ModFiles.atomic(committedFile(), ModFiles.json(data));
+    }
+    private void stageCommittedIds(Map<String, Object> journal) throws IOException {
+        writeCommittedIds(committedCatalog().ids, ModFiles.sha(ModFiles.json(journal)));
+    }
+    private void clearPendingCommit() throws IOException {
+        Ownership owned = committedCatalog(); if (owned.pending != null) writeCommittedIds(owned.ids, null);
+    }
+    private void recordCommittedIds(Map<String, Object> journal, List<Object> deletes) throws IOException {
+        Ownership owned = committedCatalog();
+        boolean authorized = ModFiles.sha(ModFiles.json(journal)).equals(owned.pending);
+        if (!authorized && deletes.isEmpty()) return;
+        owned.ids.removeIf(id -> !Files.isDirectory(new File(root, id).toPath(), LinkOption.NOFOLLOW_LINKS));
+        for (Object value : deletes) owned.ids.remove(ModFiles.string(ModFiles.object(value), "folder"));
+        // Game-folder records are user-placeable. Only our private pending intent authorizes additions.
+        if (authorized) for (Object value : ModFiles.list(journal.get("records"))) owned.ids.add(ModFiles.string(ModFiles.object(value), "id"));
+        writeCommittedIds(owned.ids, null);
+    }
     /** A complete committed journal is the roll-forward decision, including multi-mod installs/reorders. */
     void transaction(List<Mod> changed, List<String> installs) throws IOException {
         ModFiles.mkdir(root); List<Object> records = new ArrayList<>();
         for (Mod mod : changed) { validate(mod, false); records.add(mod.data); }
-        Map<String, Object> journal = ModFiles.map("schema", 1L, "committed", false, "records", records, "installs", installs);
+        commitJournal(records, installs, Collections.emptyList());
+    }
+    private void commitJournal(List<Object> records, List<String> installs, List<Object> deletes) throws IOException {
+        Map<String, Object> journal = ModFiles.map("schema", 1L, "committed", false, "records", records, "installs", installs, "deletes", deletes);
         File file = new File(root, ".transaction.json"); ModFiles.atomic(file, ModFiles.json(journal));
-        journal.put("committed", true); ModFiles.atomic(file, ModFiles.json(journal)); finishJournal(journal);
+        journal.put("committed", true); stageCommittedIds(journal);
+        ModFiles.atomic(file, ModFiles.json(journal)); finishJournal(journal);
     }
     private void finishJournal(Map<String, Object> journal) throws IOException {
+        List<Object> deletes = ModFiles.list(journal.getOrDefault("deletes", Collections.emptyList()));
+        for (Object value : deletes) {
+            Map<String, Object> row = ModFiles.object(value); String folder = ModFiles.path(ModFiles.string(row, "folder")), name = ModFiles.string(row, "tombstone");
+            if (folder.contains("/") || !name.matches("\\.deleting-[a-f0-9-]{36}")) throw new ModFiles.Invalid("metadata", "Invalid catalog deletion");
+            retireBackup(folder); File from = ModFiles.child(root, folder), tombstone = ModFiles.child(root, name);
+            if (!Files.exists(tombstone.toPath(), LinkOption.NOFOLLOW_LINKS) && Files.exists(from.toPath(), LinkOption.NOFOLLOW_LINKS)) ModFiles.move(from, tombstone);
+        }
         for (Object value : ModFiles.list(journal.get("installs"))) {
             String id = (String) value; ModFiles.id(id); File incoming = new File(root, ".installing-" + id), target = new File(root, id);
             File old = new File(root, ".old-" + id);
@@ -202,8 +293,11 @@ final class ModStore {
         for (Object value : ModFiles.list(journal.get("records"))) { Mod mod = new Mod(ModFiles.object(value)); validate(mod, false); File dir = ModFiles.child(root, mod.id); if (!dir.isDirectory()) throw new IOException("Committed mod missing: " + mod.id); ModFiles.atomic(new File(dir, "mod.json"), ModFiles.json(mod.data)); }
         // Replayable with the committed journal, before its removal, without ever reopening the original.
         recordAdoptions(ModFiles.list(journal.get("records")), ModFiles.list(journal.get("installs")));
+        recordCommittedIds(journal, deletes);
         for (Object value : ModFiles.list(journal.get("installs"))) retireBackup((String) value);
         Files.deleteIfExists(new File(root, "active.txt").toPath()); Files.delete(new File(root, ".transaction.json").toPath()); ModFiles.syncDir(root);
+        for (Object value : deletes) try { ModFiles.delete(ModFiles.child(root, ModFiles.string(ModFiles.object(value), "tombstone"))); }
+        catch (IOException pendingCleanup) { /* The durable delete remains cleanup-only. */ }
     }
     /** A committed replacement's previous payload can only be cleaned up, never restored. */
     private void retireBackup(String id) throws IOException {
@@ -213,11 +307,13 @@ final class ModStore {
         try { ModFiles.delete(cleanup); } catch (IOException pendingCleanup) { /* Recovery retries cleanup-only bytes. */ }
     }
     void recover() throws IOException {
+        advisoryUnavailable = false;
         ModFiles.reclaimTemps(root.getParentFile());
         recoverMigration(); if (!root.exists()) return;
         ModFiles.reclaimTemps(root);
         File journal = new File(root, ".transaction.json");
-        if (journal.exists()) { Map<String, Object> j = ModFiles.read(journal); if (Boolean.TRUE.equals(j.get("committed"))) finishJournal(j); else { Files.delete(journal.toPath()); ModFiles.syncDir(root); } }
+        if (journal.exists()) { Map<String, Object> j = ModFiles.read(journal); if (Boolean.TRUE.equals(j.get("committed"))) finishJournal(j); else { clearPendingCommit(); Files.delete(journal.toPath()); ModFiles.syncDir(root); } }
+        else clearPendingCommit();
         File[] children = root.listFiles(); if (children == null) throw new IOException("Cannot recover mod storage");
         for (File child : children) if (child.getName().startsWith(".old-")) {
             String id = child.getName().substring(5); ModFiles.id(id); File target = new File(root, id);
@@ -226,15 +322,12 @@ final class ModStore {
         for (File child : children) if (child.getName().startsWith(".installing-") || child.getName().startsWith(".deleting-")) { try { ModFiles.delete(child); } catch (IOException cleanup) { if (child.getName().startsWith(".installing-")) throw cleanup; } }
         List<Mod> catalog = load();
         Set<String> sources = new HashSet<>(adoptedSources().keySet());
-        for (Mod mod : catalog) {
-            Object provenance = mod.data.get("source");
-            if (!(provenance instanceof Map)) continue;
-            Object adoption = ModFiles.object(provenance).get("adoption");
-            if (adoption instanceof Map) sources.add(ModFiles.string(ModFiles.object(adoption), "source"));
-        }
+        for (Mod mod : catalog) { String source = adoptedSource(mod); if (source != null) sources.add(source); }
+        Set<String> owned = committedCatalog().ids;
+        if (advisoryUnavailable) return; // Unknown source exclusions never authorize installed-directory cleanup.
         // Neither mod.json presence nor an ID-shaped name grants ownership. Both committed
         // metadata records must agree, and retained source provenance always takes priority.
-        for (Mod mod : catalog) if (mod.error.isEmpty()) {
+        for (Mod mod : catalog) if (mod.error.isEmpty() && owned.contains(mod.id)) {
             File dir = ModFiles.child(root, mod.id);
             if (!sources.contains(dir.getCanonicalPath()) && committedInventory(mod, dir)) ModFiles.reclaimTemps(dir);
         }
@@ -258,10 +351,9 @@ final class ModStore {
     }
     boolean delete(Mod mod) throws IOException {
         String folder = mod.error.isEmpty() ? mod.id : ModFiles.string(mod.data, "quarantinedFolder"); ModFiles.path(folder); if (folder.contains("/")) throw new IOException("Invalid quarantine folder");
-        retireBackup(folder);
-        File from = new File(root, folder), tombstone = new File(root, ".deleting-" + ModFiles.newId()); ModFiles.move(from, tombstone);
-        Files.deleteIfExists(new File(root, "active.txt").toPath()); ModFiles.syncDir(root);
-        try { ModFiles.delete(tombstone); return true; } catch (IOException pending) { return false; }
+        File tombstone = new File(root, ".deleting-" + ModFiles.newId());
+        commitJournal(Collections.emptyList(), Collections.emptyList(), List.of(ModFiles.map("folder", folder, "tombstone", tombstone.getName())));
+        return !Files.exists(tombstone.toPath(), LinkOption.NOFOLLOW_LINKS);
     }
     String plan(List<Mod> mods, boolean vanilla) throws IOException {
         StringBuilder body = new StringBuilder(); int roots = 0, files = 0; long patchBytes = 0, records = 0;
