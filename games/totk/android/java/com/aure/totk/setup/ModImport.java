@@ -36,8 +36,10 @@ final class ModImport {
         Mover mover = (from, to, source) -> { File anchored = source == null ? from : new File(source.sourcePath); if (Files.isDirectory(anchored.toPath(), LinkOption.NOFOLLOW_LINKS)) ModFiles.move(anchored, to); else ModFiles.movePayload(anchored, to); return true; };
         void move(File from, File to) throws IOException { mover.move(from, to, null); }
         interface Check { void check() throws IOException; }
-        Check beforeCommit = () -> {};
+        Check beforeCommit = () -> {}, afterCommit = () -> {}, beforeClose = () -> {};
         boolean retained;
+        boolean defaultPatches = true;
+        File adoptedSource;
         Session(File version, String source, ModFiles.Cancel cancel, ModFiles.Progress progress) throws IOException {
             this.source = source; this.cancel = cancel; this.progress = progress;
             ModFiles.mkdir(version); staging = new File(version, ".installing-" + ModFiles.newId()); raw = new File(staging, "raw"); ModFiles.mkdir(raw);
@@ -117,14 +119,16 @@ final class ModImport {
                 files.add(new Entry(canonical(path), ModFiles.hex(sha.digest()), size)); }
         }
         private void space() throws IOException { if (staging.getUsableSpace() < MIN_FREE) throw new ModFiles.Invalid("no_space", "Keep 256 MiB free on the selected game storage"); }
-        @Override public void close() throws IOException { if (!retained) ModFiles.delete(staging); }
+        @Override public void close() throws IOException { beforeClose.check(); if (!retained) ModFiles.delete(staging); }
     }
     static boolean metadata(String path) { return path.endsWith(".json") || path.endsWith(".tkproj"); }
     static boolean patch(String path) { String p = path.toLowerCase(Locale.ROOT); return p.endsWith(".ips") || p.endsWith(".ips32") || p.endsWith(".pchtxt"); }
+    static boolean romfs(String name) { return name.equalsIgnoreCase("romfs") || name.equalsIgnoreCase("romfslite"); }
+    static String layout(String name) { return romfs(name) ? name.toLowerCase(Locale.ROOT) : name.equalsIgnoreCase("exefs") ? "exefs" : name.equalsIgnoreCase("romfs_ext") ? "romfs_ext" : ""; }
     static int contentAt(String[] parts) {
         for (int i = 0; i < parts.length; i++) {
             if (parts[i].equals("options") && i + 1 < parts.length) { i += 2; continue; }
-            if (parts[i].equalsIgnoreCase("romfs") || parts[i].equalsIgnoreCase("exefs")) return i;
+            if (!layout(parts[i]).isEmpty()) return i;
         }
         return -1;
     }
@@ -136,6 +140,7 @@ final class ModImport {
     }
     static String canonical(String path) {
         String[] parts = path.split("/"); int at = contentAt(parts); if (at >= 0) parts[at] = parts[at].toLowerCase(Locale.ROOT);
+        if (at >= 0 && parts[at].equals("romfslite")) parts[at] = "romfs";
         return String.join("/", parts);
     }
     static void addTree(Session session, File root, boolean selectedRomfs) throws IOException {

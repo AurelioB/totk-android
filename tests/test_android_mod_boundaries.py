@@ -126,7 +126,7 @@ class ModBoundaryTests(unittest.TestCase):
             files.append(str(path))
         cls.classes = cls.work / 'classes'
         subprocess.run(['javac', '--release', '17', '-d', str(cls.classes), *files,
-                        *map(str, (JAVA / p for p in ('Inputs.java', 'ModNative.java', 'ModDocuments.java', 'ModLocal.java', 'ModImport.java', 'ModFiles.java', 'ModStore.java', 'ModPackage.java', 'ModBaseImage.java', 'ModLaunch.java', 'SaveManager.java', 'Settings.java', 'GameLock.java')))], check=True, text=True, timeout=30)
+                        *map(str, (JAVA / p for p in ('ModScan.java', 'Inputs.java', 'ModNative.java', 'ModDocuments.java', 'ModLocal.java', 'ModImport.java', 'ModFiles.java', 'ModStore.java', 'ModPackage.java', 'ModBaseImage.java', 'ModLaunch.java', 'SaveManager.java', 'Settings.java', 'GameLock.java')))], check=True, text=True, timeout=30)
 
     def test_safety_borrowing_and_provider_security(self):
         for mode in ('large-diagnostic', 'exefs', 'containers', 'missing', 'revoked', 'cancel-before', 'cancel-input', 'cancel-native', 'refused', 'linkage', 'provider', 'provider-cycle', 'provider-name', 'provider-incomplete'):

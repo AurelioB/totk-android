@@ -12,6 +12,10 @@ final class Strings {
     static final String MODS_NEXT = "Next start";
     static final String MODS_INTRO = "TotK 1.4.3 · Applies next start · First mod wins game-file conflicts";
     static final String MODS_ADD = "Add mod", MODS_ADD_HINT = "Import a folder or ZIP of full RomFS files and main IPS/IPS32/pchtxt patches";
+    static final String MODS_SCAN = "Scan for new folders", MODS_SCAN_HINT = "Find hand-placed mods; review each folder before installing";
+    static final String MODS_DROP = "Add mods here", MODS_COPY_PATH = "Copy path";
+    static final String MODS_DROP_HINT = "Copy folders here over USB. Android may hide Android/data from on-device file managers; Folder import also works.";
+    static final String MODS_ADOPT_HINT = "Review this folder through the normal import preview. Files may move temporarily; Cancel or failed validation restores them. Install removes the original folder. Code patches require your review.";
     static final String MODS_ORDER = "Change order", MODS_ORDER_HINT = "Highest priority first. A lower mod's options never outrank a higher mod. Code overlaps always block.";
     static final String MODS_EMPTY = "No mods installed. Add a folder or ZIP to begin.";
     static final String MODS_ON = "On", MODS_OFF = "Off", MODS_ENABLE = "Enable ", MODS_ENABLE_ACTION = "Enable mod";

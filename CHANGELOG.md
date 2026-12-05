@@ -8,8 +8,9 @@ the game version it runs is shown separately. versionCode = major × 10000 + min
 ### Mods
 
 - Add a Mods manager for TotK 1.4.3: import folders or ZIPs of complete game files and validated
-  IPS/IPS32/pchtxt code patches; choose options, enable individual mods, change priority, inspect
-  conflicts and delete mods. Changes apply next start; a one-time start without mods leaves your
+  IPS/IPS32/pchtxt code patches; scan and review hand-placed folders in shared storage; import
+  `romfslite` full files (extended edit/deletion layouts are refused); choose options, enable
+  individual mods, change priority, inspect conflicts and delete mods. Changes apply next start; a one-time start without mods leaves your
   choices intact. Existing installs may need their original setup files once to prepare code-patch
   safety. Native `.tkcl` packages and executable modules are not supported. Back up saves before
   trying mods. Includes adapted importer and patch-validation contributions from

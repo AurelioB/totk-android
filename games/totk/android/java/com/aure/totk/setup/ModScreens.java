@@ -156,6 +156,30 @@ final class ModScreens {
         if (ModLaunch.interrupted(activity.getFilesDir())) text(body, Strings.MODS_INTERRUPTED, Theme.AMBER);
         if (!ModManager.message.isEmpty()) text(body, ModManager.message, ModManager.ok ? Theme.ZONAI : Theme.WARN);
         row(body, "mods:add", Strings.MODS_ADD, Strings.MODS_ADD_HINT, this::add);
+        row(body, "mods:scan", Strings.MODS_SCAN, Strings.MODS_SCAN_HINT, () -> { if (ModManager.pending()) host.page(ModManager.busy ? Page.PROGRESS : Page.PREVIEW); else work(() -> ModManager.scan(activity)); });
+        File inbox = ModManager.inbox;
+        if (inbox != null) {
+            text(body, Strings.MODS_DROP + "\n" + inbox.getPath() + "\n" + Strings.MODS_DROP_HINT, Theme.TEXT2);
+            row(body, "mods:copy-path", Strings.MODS_COPY_PATH, inbox.getPath(), () -> {
+                ClipboardManager clipboard = activity.getSystemService(ClipboardManager.class);
+                if (clipboard != null) clipboard.setPrimaryClip(ClipData.newPlainText(Strings.MODS_DROP, inbox.getPath()));
+            });
+        }
+        int folderStart = page(body, "folders", ModManager.folders.size(), 16);
+        for (int i = folderStart; i < Math.min(folderStart + 16, ModManager.folders.size()); i++) {
+            ModScan.Folder folder = ModManager.folders.get(i);
+            if (!folder.problem.isEmpty()) { text(body, folder.directory.getName() + "\n" + folder.problem + "\n" + folder.directory.getPath(), Theme.WARN); continue; }
+            Runnable review = () -> {
+                if (ModManager.pending()) { host.page(ModManager.busy ? Page.PROGRESS : Page.PREVIEW); return; }
+                host.choice(Strings.MODS_SCAN, folder.directory.getPath() + "\n" + Strings.MODS_ADOPT_HINT,
+                        new Object[]{"mods:adopt:confirm", Strings.MODS_REVIEW, Strings.MODS_ADOPT_HINT, false, (Runnable) () -> {
+                            reviewedWarnings = false; filesOnly = false; pageOffsets.clear(); expandedGroups.clear();
+                            work(() -> ModManager.adopt(activity, folder, true));
+                        }});
+            };
+            Widgets.Row found = row(body, "mods:found:" + i, folder.directory.getName(), folder.directory.getPath() + "\n" + Strings.MODS_REVIEW, review);
+            guarded(found, review);
+        }
         row(body, "mods:order", Strings.MODS_ORDER, Strings.MODS_ORDER_HINT, this::editOrder);
         ModStore store = new ModStore(StorageLocation.gameDir(activity), new ModNative(activity));
         if (store.legacy()) {

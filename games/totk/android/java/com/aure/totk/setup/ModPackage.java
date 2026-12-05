@@ -25,6 +25,8 @@ final class ModPackage implements Closeable {
         ModPackage pack = new ModPackage(session, store); TreeSet<String> prefixes = new TreeSet<>(ModFiles.UTF8);
         for (ModImport.Entry entry : session.files) {
             String[] parts = entry.path.split("/"); checkTitle(parts);
+            int content = ModImport.contentAt(parts);
+            if (content >= 0 && parts[content].equalsIgnoreCase("romfs_ext")) throw new ModFiles.Invalid("unsupported_layout", "romfs_ext contains game-file IPS edits and .stub deletions, not additional full files. Export complete files under romfs or romfslite instead.");
             String prefix = ModImport.contentPrefix(entry.path); if (prefix != null) prefixes.add(prefix);
         }
         for (ModImport.Entry entry : session.files) if (entry.path.endsWith("/info.json")) {
@@ -207,7 +209,7 @@ final class ModPackage implements Closeable {
                 }
                 // One patch per root defaults on; several matching files in a root need explicit selection.
                 Map<String, List<Map<String, Object>>> perRoot = new HashMap<>(); for (Map<String, Object> p : matching) { String path = (String) p.get("path"); perRoot.computeIfAbsent(path.substring(0, path.indexOf("/exefs/")), key -> new ArrayList<>()).add(p); }
-                for (List<Map<String, Object>> set : perRoot.values()) if (set.size() == 1) { Map<String, Object> p = set.get(0); p.put("defaultSelected", true); ModFiles.list(c.mod.data.get("chosenPatches")).add(p.get("path")); }
+                if (session.defaultPatches) for (List<Map<String, Object>> set : perRoot.values()) if (set.size() == 1) { Map<String, Object> p = set.get(0); p.put("defaultSelected", true); ModFiles.list(c.mod.data.get("chosenPatches")).add(p.get("path")); }
                 c.mod.data.put("sizeBytes", size); c.mod.data.put("fileCount", count); List<Object> kinds = ModFiles.list(c.mod.data.get("kind")); if (!roots.isEmpty()) kinds.add("romfs"); if (!patches.isEmpty()) kinds.add("patches");
                 ModFiles.atomic(new File(target, "inventory.json"), ModFiles.json(ModFiles.map("schema", 1L, "romfsRoots", roots, "patches", patches, "files", count, "bytes", size))); syncTree(target);
             }
@@ -308,6 +310,7 @@ final class ModPackage implements Closeable {
         for (Candidate c : candidates) session.move(new File(session.staging, c.mod.id), new File(store.root, ".installing-" + c.mod.id));
         session.beforeCommit.check();
         store.transaction(added, ids);
+        session.afterCommit.check();
     }
     @Override public void close() throws IOException { session.close(); }
 }

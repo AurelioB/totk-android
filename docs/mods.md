@@ -6,7 +6,7 @@ Back up your saves in **Saves** before trying a mod.
 
 ## What works
 
-- Complete game files under `romfs/`: additions and whole-file replacements.
+- Complete game files under `romfs/` or `romfslite/`: additions and whole-file replacements.
 - Selected `.ips`, `.ips32` and `.pchtxt` code-patch files under `exefs/`, targeting the verified
   1.4.3 **main** build and passing the port's safety checks.
 - Common/base files plus selectable full-file options, including source-folder `info.json`
@@ -51,6 +51,12 @@ mods/contents/0100F2C0115B6000/<mod>/{romfs,exefs}/...
 atmosphere/exefs_patches/<patch-set>/<complete-main-build-id>.ips
 ```
 
+`romfslite` uses the same full-file paths and replacement behavior as `romfs` (the lightweight
+layout introduced in Atmosphère 1.9.5); it is not a changelog or binary-delta format.
+`romfs_ext` is detected but **refused**: it describes game-file IPS edits and `.stub` deletions,
+not extra full files. Export complete files into `romfs` or `romfslite` instead. The importer
+does not silently treat those edit/deletion instructions as game files.
+
 The title ID must be `0100F2C0115B6000`. Game-file paths remain case-sensitive. For source options:
 
 ```text
@@ -93,6 +99,35 @@ game data also removes its mods; deleting one mod does not delete saves.
 An interrupted cleanup may leave a non-active **cleanup pending** row; close the game and retry it.
 Older manually installed content appears as **Existing manually installed mods** for review/migration;
 unrelated legacy attachments are retained separately and never activated.
+
+### Hand-placed folders
+
+The Mods screen shows **Add mods here** and **Copy path**. Its app-owned shared inbox is normally:
+
+```text
+/sdcard/Android/data/com.aure.totk/files/mods-inbox/
+```
+
+Use the displayed path if Android reports a different spelling. Copy each mod as its own folder,
+for example `mods-inbox/My mod/romfslite/Pack/...`. No root or All-files permission is needed by the
+app. You can copy there over USB from a computer; Android 11+ may hide `Android/data` from on-device
+file managers. In that case use **Add mod → Folder** with Android's file picker instead.
+The inbox is independent of private game storage and is removed when the app is uninstalled.
+If game data is already on accessible shared storage or an SD card, you can also put individual mod
+folders directly under that game's `mods/v143/`. Do not use a managed ID or a dot-prefixed marker name.
+
+Opening Mods performs a bounded, directory-only scan; **Scan for new folders** repeats it.
+The list shows found folders and reasons for unrecognized/refused ones. Select a found folder and
+confirm **Review files and options** to enter the same import preview as Folder import, including
+wrapper detection, validation, manifests and option choices. Scanning alone never installs anything.
+Code patches start unselected for hand-placed folders; select trusted compatible files explicitly.
+Choose **Install** only after reviewing the preview.
+
+On the same filesystem, adoption renames files rather than duplicating large assets; otherwise it
+copies them. Cancel, validation failure or interrupted adoption restores the source. A successful
+install removes the source folder, including its accompanying notes. Failed folders stay in place
+with their reason; fix the package and scan again. An existing legacy `manifest.tsv` belongs to the
+separate one-time migration, not the new-folder scan; its files are never adopted twice.
 
 ## Options, order and conflicts
 

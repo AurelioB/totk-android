@@ -57,7 +57,7 @@ final class ModStore {
         for (File dir : dirs) {
             if (dir.getName().startsWith(".") || dir.getName().equals("active.txt") || dir.getName().equals("active.txt.tmp")) continue;
             if (!dir.isDirectory() && !Files.isSymbolicLink(dir.toPath())) continue;
-            if (!dir.getName().matches("[a-z0-9-]{1,40}") && !new File(dir, "mod.json").exists()) continue;
+            if (!dir.getName().matches("[a-f0-9-]{36}") && !new File(dir, "mod.json").exists()) continue;
             if (legacy && !new File(dir, "mod.json").exists()) continue;
             if (dir.getName().equals("romfs") || dir.getName().equals("exefs")) continue;
             Mod mod;
@@ -156,12 +156,16 @@ final class ModStore {
         recoverMigration(); if (!root.exists()) return;
         File journal = new File(root, ".transaction.json");
         if (journal.exists()) { Map<String, Object> j = ModFiles.read(journal); if (Boolean.TRUE.equals(j.get("committed"))) finishJournal(j); else { Files.delete(journal.toPath()); ModFiles.syncDir(root); } }
+        boolean adopting = false;
+        try (DirectoryStream<Path> stages = Files.newDirectoryStream(root.toPath(), ".installing-*")) {
+            for (Path stage : stages) if (new File(stage.toFile(), ".adoption.json").exists()) { adopting = true; break; }
+        }
         File[] children = root.listFiles(); if (children == null) throw new IOException("Cannot recover mod storage");
         for (File child : children) if (child.getName().startsWith(".old-")) {
             String id = child.getName().substring(5); ModFiles.id(id); File target = new File(root, id);
             if (!target.exists()) ModFiles.move(child, target); else try { ModFiles.delete(child); } catch (IOException pendingCleanup) { /* The committed replacement remains authoritative; retain cleanup bytes. */ }
         }
-        for (File child : children) if (child.getName().startsWith(".installing-") || child.getName().startsWith(".deleting-")) { try { ModFiles.delete(child); } catch (IOException cleanup) { if (child.getName().startsWith(".installing-")) throw cleanup; } }
+        for (File child : children) if (child.getName().startsWith(".installing-") && !adopting || child.getName().startsWith(".deleting-")) { try { ModFiles.delete(child); } catch (IOException cleanup) { if (child.getName().startsWith(".installing-")) throw cleanup; } }
     }
     void save(List<Mod> all) throws IOException {
         List<Mod> changed = new ArrayList<>();
@@ -361,11 +365,13 @@ final class ModStore {
         File canonical = game.getCanonicalFile();
         if (!canonical.equals(game.getAbsoluteFile())) { new ModStore(canonical, nativeApi).migrate(cancel, progress); return; }
         List<String> managed = new ArrayList<>(); for (Mod mod : load()) if (new File(root, mod.id + "/mod.json").isFile()) managed.add(mod.id);
+        List<String> loose = new ArrayList<>(); for (ModScan.Folder folder : ModScan.scan(this, null, cancel)) if (folder.problem.isEmpty()) loose.add(folder.directory.getName());
         String token = ModFiles.newId(); File backup = new File(root.getParentFile(), "v143.migrating-" + token);
         List<String> imported = new ArrayList<>();
-        ModFiles.atomic(migrationJournal(), ModFiles.json(ModFiles.map("backup", backup.getName(), "committed", false, "managed", managed)));
+        ModFiles.atomic(migrationJournal(), ModFiles.json(ModFiles.map("backup", backup.getName(), "committed", false, "managed", managed, "loose", loose)));
         ModFiles.move(root, backup);
         ModFiles.mkdir(root); for (String id : managed) ModFiles.move(new File(backup, id), new File(root, id));
+        for (String name : loose) ModFiles.move(ModFiles.child(backup, name), ModFiles.child(root, name));
         try (ModImport.Session session = new ModImport.Session(root, "Existing manually installed mods", cancel, progress)) {
             // Recovery, rather than Session.close(), owns bytes removed from the legacy root.
             session.retained = true; session.mover = this::migrationMove;
@@ -388,7 +394,7 @@ final class ModStore {
             discovery.install(cancel, progress, false);
             session.retained = false;
         } catch (IOException | RuntimeException failed) { recoverMigration(); throw failed; }
-        ModFiles.atomic(migrationJournal(), ModFiles.json(ModFiles.map("backup", backup.getName(), "committed", true, "managed", managed, "imported", imported))); recoverMigration();
+        ModFiles.atomic(migrationJournal(), ModFiles.json(ModFiles.map("backup", backup.getName(), "committed", true, "managed", managed, "loose", loose, "imported", imported))); recoverMigration();
     }
     private void recoverMigration() throws IOException {
         File file = migrationJournal(); if (!file.exists()) return; Map<String, Object> j = ModFiles.read(file); String name = ModFiles.string(j, "backup");
@@ -402,6 +408,7 @@ final class ModStore {
         } else if (backup.exists()) {
             rollbackMigrationMoves();
             for (Object value : ModFiles.list(j.get("managed"))) { String id = (String) value; ModFiles.id(id); File dir = new File(root, id); if (dir.exists() && !new File(backup, id).exists()) ModFiles.move(dir, new File(backup, id)); }
+            for (Object value : ModFiles.list(j.getOrDefault("loose", Collections.emptyList()))) { String folder = (String) value; File dir = ModFiles.child(root, folder); if (dir.exists() && !ModFiles.child(backup, folder).exists()) ModFiles.move(dir, ModFiles.child(backup, folder)); }
             ModFiles.delete(root); ModFiles.move(backup, root);
         }
         Files.deleteIfExists(migrationMoves().toPath()); Files.delete(file.toPath()); ModFiles.syncDir(file.getParentFile());

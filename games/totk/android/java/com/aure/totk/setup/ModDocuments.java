@@ -29,7 +29,7 @@ final class ModDocuments {
             return;
         }
         String rootName = name(resolver, uri, true);
-        String prefix = rootName.equalsIgnoreCase("romfs") ? "romfs" : rootName.equalsIgnoreCase("exefs") ? "exefs" : "";
+        String prefix = ModImport.layout(rootName);
         CancellationSignal signal = new CancellationSignal(); session.cancel.signal(signal::cancel);
         try { walk(resolver, uri, DocumentsContract.getTreeDocumentId(uri), prefix, session, new HashSet<>(), signal, 0); }
         finally { session.cancel.signal(null); }

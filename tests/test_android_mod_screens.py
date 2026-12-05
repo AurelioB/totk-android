@@ -52,6 +52,7 @@ class ModNative extends ModStoreProbe.Api { ModNative(Object... context) {} }
 class ModManager {
  static boolean busy,ok=true;static long generation,bytes;static int files,deletes,cancels;static String phase="",detail="",message="",focusedId="";static ModPackage preview;
  static List<ModStore.Mod> catalog=new ArrayList<>();static Map<String,Object> diagnostics=new HashMap<>();static ModStore.Mod saved;static List<String> ordered;
+ static File inbox;static List<ModScan.Folder> folders=new ArrayList<>();static int adoptions;static void scan(Activity a){loads++;}static void adopt(Activity a,ModScan.Folder f,boolean confirmed){if(confirmed)adoptions++;}
  interface Task{void run(ModStore s,ModFiles.Cancel c,ModFiles.Progress p)throws IOException;}
  static boolean pending(){return busy||preview!=null;}static void load(Activity a){loads++;}static void cancel(){cancels++;}static void discard(Activity a){preview=null;}static void importSource(Activity a,Uri u,boolean t){}
  static void prepare(Activity a){}static void install(Activity a,boolean b){}static void save(Activity a,ModStore.Mod m){saved=m;busy=true;}static void order(Activity a,List<String> ids){ordered=ids;busy=true;}
@@ -93,6 +94,13 @@ public class ModScreensProbe {
   ModStore.Mod second=ModStoreProbe.install(store,"second");ModManager.catalog=store.load();Host h=new Host();h.activity.files=new File(game,"private");h.activity.files.mkdirs();ModScreens screen=new ModScreens(h);
   Map<String,Object> group=ModFiles.object(mod.groups().get(0));List<Object> options=ModFiles.list(group.get("options"));String gid=(String)group.get("id"),a=(String)ModFiles.object(options.get(0)).get("id"),b=(String)ModFiles.object(options.get(1)).get("id");
   try {
+   if(args[0].equals("scan-confirm")){
+    ModManager.inbox=new File(game,"inbox");File source=new File(ModManager.inbox,"drop/romfslite/file");source.getParentFile().mkdirs();java.nio.file.Files.writeString(source.toPath(),"new");
+    ModManager.folders=ModScan.scan(store,ModManager.inbox,new ModFiles.Cancel());
+    click(screen,h,"mods:copy-path");require(h.activity.clipboard.primary.text.equals(ModManager.inbox.getPath()),"copy path differs from inbox");
+    click(screen,h,"mods:found:0");require(ModManager.adoptions==0&&source.isFile(),"found row adopted before confirmation");
+    h.choose("mods:adopt:confirm");require(ModManager.adoptions==1,"confirmation did not start normal preview");return;
+   }
    if(args[0].equals("order")){
     click(screen,h,"mods:order");click(screen,h,"order:"+second.id);h.choose("mods:up:"+second.id);click(screen,h,"mods:order:save");require(ModManager.ordered.get(0).equals(second.id),"controller did not save reorder");require(store.load().get(0).id.equals(mod.id),"draft reordered persisted state before worker");
    }else if(args[0].equals("order-cancel")){
@@ -275,11 +283,11 @@ class ModScreenTests(unittest.TestCase):
             p = cls.work / name; p.parent.mkdir(parents=True, exist_ok=True); p.write_text(source); files.append(p)
         cls.classes = cls.work / 'classes'
         subprocess.run(['javac', '--release', '17', '-d', str(cls.classes), *map(str, files), *local_sources(cls.work),
-                        *map(str, (JAVA / p for p in ('ModLocal.java', 'ModScreens.java', 'ModImport.java', 'ModFiles.java', 'ModStore.java', 'ModPackage.java', 'ModBaseImage.java', 'ModLaunch.java', 'SaveManager.java', 'Settings.java', 'GameLock.java')))],
+                        *map(str, (JAVA / p for p in ('ModScan.java', 'ModLocal.java', 'ModScreens.java', 'ModImport.java', 'ModFiles.java', 'ModStore.java', 'ModPackage.java', 'ModBaseImage.java', 'ModLaunch.java', 'SaveManager.java', 'Settings.java', 'GameLock.java')))],
                        check=True, text=True, timeout=30)
 
     def test_controller_drafts_actions_and_accessibility(self):
-        for mode in ('order', 'order-cancel', 'order-draft', 'list-controls', 'list-toggles', 'conflicts', 'conflict-owners', 'hex-offsets', 'source-fields', 'scroll-clipping', 'draft-conflicts', 'files-search', 'files-mod', 'bounded', 'candidate-pages', 'preview-diagnostics', 'detail-toggle', 'cleanup-row', 'required', 'gate', 'cancel', 'defaults', 'back', 'discard-play', 'save-play'):
+        for mode in ('scan-confirm', 'order', 'order-cancel', 'order-draft', 'list-controls', 'list-toggles', 'conflicts', 'conflict-owners', 'hex-offsets', 'source-fields', 'scroll-clipping', 'draft-conflicts', 'files-search', 'files-mod', 'bounded', 'candidate-pages', 'preview-diagnostics', 'detail-toggle', 'cleanup-row', 'required', 'gate', 'cancel', 'defaults', 'back', 'discard-play', 'save-play'):
             with self.subTest(mode=mode):
                 p = subprocess.run(['java', *JAVA_FLAGS, '-cp', str(self.classes), 'com.aure.totk.setup.ModScreensProbe', mode,
                                     tempfile.mkdtemp(dir=self.work)], capture_output=True, text=True, timeout=15)

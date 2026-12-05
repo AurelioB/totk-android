@@ -56,7 +56,7 @@ final class ModLocal {
         try (Node parent = directory(absolute.getParentFile()); Node file = new Node(parent.path() + "/" + absolute.getName())) { file.regular(); reader.read(file); }
     }
     static void tree(ModImport.Session session, File root, boolean romfs, boolean legacy) throws IOException {
-        try (Node directory = directory(root)) { walk(session, root, directory, romfs ? "romfs" : root.getName().equalsIgnoreCase("exefs") ? "exefs" : "", legacy, 0); }
+        try (Node directory = directory(root)) { walk(session, root, directory, romfs ? "romfs" : ModImport.layout(root.getName()), legacy, 0); }
     }
     private static void walk(ModImport.Session session, File source, Node directory, String prefix, boolean legacy, int depth) throws IOException {
         session.cancel.check(); if (depth > ModImport.MAX_DEPTH + 8) throw new ModFiles.Invalid("bad_path", prefix);

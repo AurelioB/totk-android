@@ -38,6 +38,64 @@ public class ModStoreProbe {
  public static void main(String[] args) throws Exception {
    File game=new File(args[1]); base(game); Api api=new Api(); ModStore store=new ModStore(game,api);
    switch(args[0]) {
+    case "scan": {
+      File inbox=new File(game,"inbox");inbox.mkdirs();
+      for(String name:List.of("valid","wrapped","choices","extended","invalid"))new File(store.root,name).mkdirs();
+      Files.createDirectories(new File(store.root,"valid/romfslite/Pack").toPath());Files.writeString(new File(store.root,"valid/romfslite/Pack/file").toPath(),"lite");
+      Files.createDirectories(new File(store.root,"wrapped/atmosphere/exefs_patches/set").toPath());Files.writeString(new File(store.root,"wrapped/atmosphere/exefs_patches/set/a.ips").toPath(),"PATCH");
+      Files.createDirectories(new File(store.root,"choices/options/g/a/romfs").toPath());Files.writeString(new File(store.root,"choices/options/g/a/romfs/file").toPath(),"choice");
+      Files.createDirectories(new File(store.root,"extended/romfs_ext").toPath());Files.writeString(new File(store.root,"extended/romfs_ext/file.stub").toPath(),"");
+      Files.createDirectories(new File(inbox,"shared/romfs").toPath());Files.writeString(new File(inbox,"shared/romfs/file").toPath(),"shared");
+      new File(store.root,".installing-hidden/romfs").mkdirs();install(store,"managed");
+      List<ModScan.Folder> found=ModScan.scan(store,inbox,new ModFiles.Cancel());require(found.size()==6,"scan lost sources or scanned markers/managed IDs");
+      require(found.stream().filter(f->f.problem.isEmpty()).count()==5&&found.stream().anyMatch(f->f.directory.getName().equals("invalid")&&f.problem.contains("No romfs")),"invalid folder reason missing");
+      require(store.load().size()==1,"discovery quarantined or adopted loose folders");
+      ModScan.Folder valid=found.stream().filter(f->f.directory.getName().equals("valid")).findFirst().orElseThrow();
+      try{ModScan.adopt(store,valid,inbox,false,new ModFiles.Cancel(),progress);throw new AssertionError("unconfirmed adoption");}catch(ModFiles.Invalid expected){require(expected.code.equals("review_required"),"confirmation error");}
+      require(new File(valid.directory,"romfslite/Pack/file").isFile()&&store.load().size()==1,"scan/confirmation changed source or catalog");
+      ModScan.Folder ext=found.stream().filter(f->f.directory.getName().equals("extended")).findFirst().orElseThrow();
+      try{ModScan.adopt(store,ext,inbox,true,new ModFiles.Cancel(),progress);throw new AssertionError("romfs_ext treated as full files");}catch(ModFiles.Invalid expected){require(expected.code.equals("unsupported_layout"),"extended layout refusal");}
+      require(new File(ext.directory,"romfs_ext/file.stub").isFile(),"refused extension lost original");break;
+    }
+    case "adopt-rename": case "adopt-copy": case "adopt-cancel": case "adopt-recover": case "adopt-validation": case "adopt-incoming-crash": case "adopt-committed-crash": {
+      File source=new File(store.root,"hand placed"),payload=new File(source,"romfslite/Pack/original");payload.getParentFile().mkdirs();Files.writeString(payload.toPath(),"replacement");
+      File patch=new File(source,"exefs/a.ips");patch.getParentFile().mkdirs();Files.writeString(patch.toPath(),"PATCH");Files.writeString(new File(source,"notes.txt").toPath(),"notes");
+      if(args[0].equals("adopt-validation"))Files.writeString(new File(source,"romfslite/manifest.tsv").toPath(),"Pack/original\t11\t"+"0".repeat(64)+"\t-\n");
+      Object inode=Files.getAttribute(payload.toPath(),"unix:ino");ModScan.Folder folder=ModScan.scan(store,null,new ModFiles.Cancel()).get(0);
+      boolean copy=args[0].equals("adopt-copy");
+      ModPackage p=ModScan.adopt(store,folder,null,true,new ModFiles.Cancel(),progress,(from,to)->{if(copy&&from.getPath().startsWith("/proc/"))throw new AtomicMoveNotSupportedException(from.toString(),to.toString(),"test cross-device");ModFiles.move(from,to);});
+      if(args[0].equals("adopt-validation")){
+        try{p.prepare(new ModFiles.Cancel(),progress);throw new AssertionError("bad manifest accepted");}catch(ModFiles.Invalid expected){require(expected.code.equals("manifest"),"manifest validation bypassed");}
+        p.close();require(Files.readString(payload.toPath()).equals("replacement")&&store.load().isEmpty(),"failed validation did not restore original");break;
+      }
+      p.prepare(new ModFiles.Cancel(),progress);require(ModFiles.list(p.candidates.get(0).mod.data.get("chosenPatches")).isEmpty(),"scan silently selected code patches");
+      if(args[0].endsWith("-crash")){
+        if(args[0].equals("adopt-incoming-crash")){ModImport.Session.Check before=p.session.beforeCommit;p.session.beforeCommit=()->{before.check();throw new IOException("crash before catalog");};}
+        else p.session.afterCommit=()->{throw new IOException("crash after catalog");};
+        p.reviewed=true;try{p.install(new ModFiles.Cancel(),progress,false);throw new AssertionError("crash not injected");}catch(IOException expected){}
+        store.recover();ModScan.recover(store,null);
+        if(args[0].equals("adopt-incoming-crash"))require(payload.isFile()&&Files.getAttribute(payload.toPath(),"unix:ino").equals(inode)&&store.load().isEmpty(),"incoming install recovery discarded moved source");
+        else require(!source.exists()&&store.load().size()==1&&new File(store.root,store.load().get(0).id+"/base/romfs/Pack/original").isFile(),"committed adoption rolled back or retained source");
+        break;
+      }
+      if(args[0].equals("adopt-cancel")||args[0].equals("adopt-recover")){
+        if(args[0].equals("adopt-cancel"))p.close();else{store.recover();ModScan.recover(store,null);}
+        require(Files.readString(payload.toPath()).equals("replacement")&&Files.getAttribute(payload.toPath(),"unix:ino").equals(inode)&&store.load().isEmpty(),"cancel/recovery lost renamed bytes");break;
+      }
+      p.reviewed=true;p.install(new ModFiles.Cancel(),progress,false);p.close();ModStore.Mod installed=store.load().get(0);File destination=new File(store.root,installed.id+"/base/romfs/Pack/original");
+      require(!source.exists()&&Files.readString(destination.toPath()).equals("replacement"),"adoption did not retire source after commit");
+      require(Files.getAttribute(destination.toPath(),"unix:ino").equals(inode)!=copy,"rename/copy strategy wrong");store.recover();ModScan.recover(store,null);require(store.load().size()==1,"adoption recovery duplicated entry");break;
+    }
+    case "scan-migration": {
+      File legacy=new File(store.root,"Pack/original");legacy.getParentFile().mkdirs();Files.writeString(legacy.toPath(),"legacy");
+      Files.writeString(new File(store.root,"manifest.tsv").toPath(),"Pack/original\t6\t"+ModFiles.sha("legacy")+"\t"+ModFiles.sha(new String(new byte[]{4,5,6,7}))+"\n");
+      File source=new File(store.root,"new folder/romfslite/new");source.getParentFile().mkdirs();Files.writeString(source.toPath(),"new");
+      require(ModScan.scan(store,null,new ModFiles.Cancel()).size()==1,"flat manifest paths were double-scanned");
+      store.migrate(new ModFiles.Cancel(),progress);List<ModScan.Folder> found=ModScan.scan(store,null,new ModFiles.Cancel());
+      require(found.size()==1&&found.get(0).directory.getName().equals("new folder")&&source.isFile()&&store.load().size()==1,"legacy migration swallowed new folder");
+      try(ModPackage p=ModScan.adopt(store,found.get(0),null,true,new ModFiles.Cancel(),progress)){p.reviewed=true;p.install(new ModFiles.Cancel(),progress,false);}
+      store.migrate(new ModFiles.Cancel(),progress);require(store.load().size()==2&&ModScan.scan(store,null,new ModFiles.Cancel()).isEmpty(),"migration/adoption handled a folder twice");break;
+    }
     case "catalog": {
       ModStore.Mod one=install(store,"same"),two=install(store,"same"); List<ModStore.Mod> all=store.load(); require(all.size()==2&&!one.id.equals(two.id),"display names became IDs");
       String plan=store.plan(all,false); require(plan.indexOf(one.id)<plan.indexOf(two.id),"import order");
@@ -272,11 +330,11 @@ class ModStoreTests(unittest.TestCase):
         probe = cls.work / 'ModStoreProbe.java'; probe.write_text(PROBE)
         cls.classes = cls.work / 'classes'
         subprocess.run(['javac', '--release', '17', '-d', str(cls.classes), str(probe), *local_sources(cls.work),
-                        *map(str, (JAVA / p for p in ('ModLocal.java', 'ModImport.java', 'ModFiles.java', 'ModStore.java', 'ModPackage.java', 'ModBaseImage.java', 'ModLaunch.java', 'SaveManager.java', 'Settings.java', 'GameLock.java')))],
+                        *map(str, (JAVA / p for p in ('ModScan.java', 'ModLocal.java', 'ModImport.java', 'ModFiles.java', 'ModStore.java', 'ModPackage.java', 'ModBaseImage.java', 'ModLaunch.java', 'SaveManager.java', 'Settings.java', 'GameLock.java')))],
                        check=True, text=True, timeout=30)
 
     def test_catalog_options_recovery_and_launch(self):
-        for mode in ('catalog', 'journal', 'options', 'priority', 'refusals', 'variants', 'common-variants', 'declaration-edges', 'split-seam', 'multi-journal', 'migration-rollback', 'cleanup-pending', 'preflight', 'later-setting', 'safety', 'quarantine', 'migration', 'replace', 'launch', 'launch-main-check'):
+        for mode in ('scan', 'adopt-rename', 'adopt-copy', 'adopt-cancel', 'adopt-recover', 'adopt-validation', 'adopt-incoming-crash', 'adopt-committed-crash', 'scan-migration', 'catalog', 'journal', 'options', 'priority', 'refusals', 'variants', 'common-variants', 'declaration-edges', 'split-seam', 'multi-journal', 'migration-rollback', 'cleanup-pending', 'preflight', 'later-setting', 'safety', 'quarantine', 'migration', 'replace', 'launch', 'launch-main-check'):
             with self.subTest(mode=mode):
                 case = tempfile.mkdtemp(dir=self.work)
                 result = subprocess.run(['java', *JAVA_FLAGS, '-cp', str(self.classes), 'com.aure.totk.setup.ModStoreProbe', mode, case],

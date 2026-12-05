@@ -15,7 +15,7 @@ STUBS = {
 'android/net/Uri.java': '''package android.net; public class Uri { public final String name; public Uri(String name){this.name=name;} }''',
 'Contracts.java': r'''package com.aure.totk.setup;
 import android.content.Context; import android.net.Uri; import java.io.*; import java.util.*; import java.util.concurrent.*;
-class StorageLocation { static File gameDir(Context c){return c.game;} }
+class StorageLocation { static File gameDir(Context c){return c.game;} static File modInbox(Context c){return new File(c.game,"inbox");} }
 class InstallState { static boolean allowed=true; static GameLock.Result gameState(Context c){return allowed?GameLock.check(c.files,false):new GameLock.Result(GameLock.State.GAME,"game owns slot");} }
 class SetupService { static class Status {boolean running;} static final Status status=new Status(); static int started,stopped; static void startModWork(Context c,Uri u){started++;} static void stopModWork(){stopped++;} }
 class Inputs { static class Item {String name; Item(String n){name=n;}} static Item describe(Object r,Uri u){return new Item(u.name);} }
@@ -49,7 +49,17 @@ public class ModManagerProbe {
   File game=new File(args[1]);ModStoreProbe.base(game);File files=new File(game,"private");files.mkdirs();Context c=new Context(game,files);
   ModStoreProbe.Api api=new ModStoreProbe.Api();ModManager.nativeApi=api;ModStore store=new ModStore(game,api);ModStore.Mod old=ModStoreProbe.install(store,"existing");
   try {
-   if(args[0].equals("draft")){
+   if(args[0].equals("scan")||args[0].equals("adopt-preflight")){
+    File source=new File(store.root,"hand placed/romfslite/new");source.getParentFile().mkdirs();java.nio.file.Files.writeString(source.toPath(),"new");
+    ModManager.load(c);flush();require(ModManager.folders.size()==1&&source.isFile()&&store.load().size()==1,"open-screen scan adopted or missed folder");
+    ModScan.Folder folder=ModManager.folders.get(0);ModManager.adopt(c,folder,false);flush();require(ModManager.preview==null&&source.isFile(),"unconfirmed manager adoption");
+    ModManager.adopt(c,folder,true);flush();require(ModManager.preview!=null&&store.load().size()==1,"confirmed source bypassed preview");
+    ModManager.prepare(c);flush();require(ModManager.preview!=null&&ModManager.preview.prepared(),"scanned source missed normal validation");
+    if(args[0].equals("adopt-preflight"))api.accept=false;
+    ModManager.install(c,false);flush();
+    if(api.accept)require(ModManager.ok&&ModManager.preview==null&&!source.exists()&&store.load().size()==2&&ModManager.folders.isEmpty(),"adoption did not complete catalog/source cutover");
+    else require(!ModManager.ok&&ModManager.preview==null&&source.isFile()&&!folder.problem.isEmpty()&&store.load().size()==1,"failed validation did not restore/list source");
+   }else if(args[0].equals("draft")){
     store.publish(false,new ModFiles.Cancel(),ModStoreProbe.progress);String active=java.nio.file.Files.readString(new File(store.root,"active.txt").toPath());int[] calls={0};
     ModStoreProbe.Api draftApi=new ModStoreProbe.Api(){public Map<String,Object> preflight(File g,File p)throws IOException{calls[0]++;String text=java.nio.file.Files.readString(p.toPath());require(!text.contains("\nromfs\t"),"draft preflight used saved enable state");return ModFiles.map("ok",false,"safety","missing","errors",List.of());}};
     ModManager.nativeApi=draftApi;ModStore.Mod snapshot=store.load().get(0).copy();snapshot.data.put("enabled",false);List<Map<String,Object>> results=new ArrayList<>();
@@ -111,11 +121,11 @@ class ModManagerTests(unittest.TestCase):
             path = cls.work / name; path.parent.mkdir(parents=True, exist_ok=True); path.write_text(source); files.append(path)
         cls.classes = cls.work / 'classes'
         subprocess.run(['javac', '--release', '17', '-d', str(cls.classes), *map(str, files), *local_sources(cls.work),
-                        *map(str, (JAVA / p for p in ('ModLocal.java', 'ModImport.java', 'ModFiles.java', 'ModStore.java', 'ModPackage.java', 'ModBaseImage.java', 'ModLaunch.java', 'ModManager.java', 'SaveManager.java', 'Settings.java', 'GameLock.java')))],
+                        *map(str, (JAVA / p for p in ('ModScan.java', 'ModLocal.java', 'ModImport.java', 'ModFiles.java', 'ModStore.java', 'ModPackage.java', 'ModBaseImage.java', 'ModLaunch.java', 'ModManager.java', 'SaveManager.java', 'Settings.java', 'GameLock.java')))],
                        check=True, text=True, timeout=30)
 
     def test_worker_flows_and_refusals(self):
-        for mode in ('draft', 'provider', 'cancel', 'cancel-zip', 'required', 'preflight', 'gate', 'storage', 'install'):
+        for mode in ('scan', 'adopt-preflight', 'draft', 'provider', 'cancel', 'cancel-zip', 'required', 'preflight', 'gate', 'storage', 'install'):
             with self.subTest(mode=mode):
                 result = subprocess.run(['java', *JAVA_FLAGS, '-cp', str(self.classes), 'com.aure.totk.setup.ModManagerProbe', mode,
                                          tempfile.mkdtemp(dir=self.work)], capture_output=True, text=True, timeout=20)

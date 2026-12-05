@@ -82,6 +82,8 @@ class ModImportTests(unittest.TestCase):
         folder = self.run_import(tree, 'tree')
         self.assertEqual(sorted(zipped.splitlines()), sorted(folder.splitlines()))
         self.assertIn('romfs/Pack/a\t3\t', self.run_import(tree / 'Wrapper/romfs', 'romfs'))
+        lite = self.archive([('wrapper/romfslite/Pack/new', b'lite')])
+        self.assertIn('wrapper/romfs/Pack/new\t4\t', self.run_import(lite))
 
     def test_validates_wrappers_and_ignored_entries_before_layout(self):
         for path in ('../mod/romfs/a', '/mod/romfs/a', 'C:/mod/romfs/a', 'bad/../romfs/a',

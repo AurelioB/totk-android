@@ -17,6 +17,8 @@ final class ModManager {
     private static String completion = "";
     static volatile ModPackage preview;
     static volatile List<ModStore.Mod> catalog = Collections.emptyList();
+    static volatile List<ModScan.Folder> folders = Collections.emptyList();
+    static volatile File inbox;
     static ModStore.Native nativeApi;
     static volatile Map<String, Object> diagnostics = Collections.emptyMap();
     private static ModFiles.Cancel cancel;
@@ -29,11 +31,14 @@ final class ModManager {
     static void load(Context owner) {
         if (busy || preview != null) return;
         Context context = owner.getApplicationContext();
+        inbox = StorageLocation.modInbox(context);
         run(context, "Reading mods", false, null, (store, token, progress) -> {
             if (preview == null && !SetupService.status.running && InstallState.gameState(context).free()) {
-                ModLaunch.locked(context.getFilesDir(), () -> { if (!InstallState.gameState(context).free()) throw new IOException("Game started while recovering mods"); }, () -> { store.recover(); return null; });
+                ModLaunch.locked(context.getFilesDir(), () -> { if (!InstallState.gameState(context).free()) throw new IOException("Game started while recovering mods"); }, () -> { store.recover(); ModScan.recover(store, inbox); return null; });
             }
             catalog = store.load();
+            if (inbox != null) ModFiles.mkdir(inbox);
+            folders = ModScan.scan(store, inbox, token);
         });
     }
     static synchronized boolean run(Context owner, String label, boolean mutation, Uri source, Task task) {
@@ -65,6 +70,18 @@ final class ModManager {
         });
         return true;
     }
+    static void scan(Context context) { load(context); }
+    static void adopt(Context owner, ModScan.Folder folder, boolean confirmed) {
+        if (pending() || !confirmed) return;
+        diagnostics = Collections.emptyMap();
+        Context context = owner.getApplicationContext();
+        run(context, "Reviewing new folder", true, null, (store, token, progress) -> {
+            try {
+                preview = ModScan.adopt(store, folder, inbox, true, token, progress);
+                selected = store.game; storage = new ModLaunch.Storage(store.game);
+            } catch (IOException | RuntimeException failed) { folder.problem = failed.getMessage(); throw failed; }
+        });
+    }
     static void importSource(Context owner, Uri source, boolean tree) {
         if (pending()) return;
         diagnostics = Collections.emptyMap();
@@ -85,8 +102,14 @@ final class ModManager {
         run(context, "Checking original files", true, null, (store, token, progress) -> {
             checkPreview(store);
             try { pack.prepare(token, progress); }
-            catch (IOException | RuntimeException failed) { preview = null; pack.close(); throw failed; }
+            catch (IOException | RuntimeException failed) { importFailed(pack, failed); throw failed; }
         });
+    }
+    private static void importFailed(ModPackage pack, Exception failed) throws IOException {
+        if (pack.session.adoptedSource != null) for (ModScan.Folder folder : folders) {
+            if (folder.directory.getCanonicalFile().equals(pack.session.adoptedSource)) folder.problem = failed.getMessage();
+        }
+        pack.close(); preview = null;
     }
     private static void checkPreview(ModStore store) throws IOException {
         if (storage == null || selected == null) throw new IOException("Open the mod source again"); storage.check(store.game);
@@ -100,22 +123,28 @@ final class ModManager {
     static void install(Context context, boolean filesOnly) {
         ModPackage pack = preview; if (pack == null) return;
         run(context, "Installing mods", true, null, (store, token, progress) -> {
-            checkPreview(store); pack.reviewed = true;
-            if (filesOnly) for (ModPackage.Candidate c : pack.candidates) c.mod.data.put("chosenPatches", new ArrayList<>());
-            diagnostics = pack.preflight(token, progress);
-            if (!Boolean.TRUE.equals(diagnostics.get("ok"))) {
-                List<ModStore.Mod> owners = new ArrayList<>(catalog); for (ModPackage.Candidate c : pack.candidates) owners.add(0, c.mod);
-                throw new ModFiles.Invalid("preflight", ModStore.diagnosticsSummary(diagnostics, owners));
+            try {
+                checkPreview(store); pack.reviewed = true;
+                if (filesOnly) for (ModPackage.Candidate c : pack.candidates) c.mod.data.put("chosenPatches", new ArrayList<>());
+                diagnostics = pack.preflight(token, progress);
+                if (!Boolean.TRUE.equals(diagnostics.get("ok"))) {
+                    List<ModStore.Mod> owners = new ArrayList<>(catalog); for (ModPackage.Candidate c : pack.candidates) owners.add(0, c.mod);
+                    throw new ModFiles.Invalid("preflight", ModStore.diagnosticsSummary(diagnostics, owners));
+                }
+                pack.install(token, progress, filesOnly, () -> {
+                    checkPreview(store); GameLock.Result state = InstallState.gameState(context);
+                    if (SetupService.status.running || !state.free()) throw new IOException("The game slot changed before installation: " + state.reason);
+                }); focusedId = pack.candidates.get(0).mod.id;
+                if (!ModFiles.list(diagnostics.getOrDefault("warnings", Collections.emptyList())).isEmpty()) {
+                    List<ModStore.Mod> owners = new ArrayList<>(catalog); for (ModPackage.Candidate c : pack.candidates) owners.add(0, c.mod);
+                    completion = ModStore.diagnosticsSummary(diagnostics, owners);
+                }
+                pack.close(); preview = null; catalog = store.load();
+            } catch (IOException | RuntimeException failed) {
+                if (pack.session.adoptedSource != null) importFailed(pack, failed);
+                throw failed;
             }
-            pack.install(token, progress, filesOnly, () -> {
-                checkPreview(store); GameLock.Result state = InstallState.gameState(context);
-                if (SetupService.status.running || !state.free()) throw new IOException("The game slot changed before installation: " + state.reason);
-            }); focusedId = pack.candidates.get(0).mod.id;
-            if (!ModFiles.list(diagnostics.getOrDefault("warnings", Collections.emptyList())).isEmpty()) {
-                List<ModStore.Mod> owners = new ArrayList<>(catalog); for (ModPackage.Candidate c : pack.candidates) owners.add(0, c.mod);
-                completion = ModStore.diagnosticsSummary(diagnostics, owners);
-            }
-            pack.close(); preview = null; catalog = store.load();
+            folders = ModScan.scan(store, inbox, token);
         });
     }
     static void prepareSafety(Context context) {
