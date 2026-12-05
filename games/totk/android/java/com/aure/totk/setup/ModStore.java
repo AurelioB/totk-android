@@ -366,6 +366,7 @@ final class ModStore {
         File journal = new File(root, ".transaction.json"); Map<String, Object> pending = null;
         boolean migration = Files.exists(migrationJournal().toPath(), LinkOption.NOFOLLOW_LINKS);
         try {
+            finishRawDiscards((p, b, f, d) -> {});
             if (Files.exists(journal.toPath(), LinkOption.NOFOLLOW_LINKS)) {
                 pending = readJournal(journal);
                 if ("discarding".equals(pending.get("state"))) finishDiscard(pending, (p, b, f, d) -> {});
@@ -442,9 +443,10 @@ final class ModStore {
         else ModFiles.atomic(file, ModFiles.json(ModFiles.map("schema", 1L, "ids", new ArrayList<>(ids))));
     }
     void discardRecovery(ModFiles.Progress progress) throws IOException {
+        if (finishRawDiscards(progress)) return;
         File journal = new File(root, ".transaction.json"); Map<String, Object> state = null;
         try { if (Files.exists(journal.toPath(), LinkOption.NOFOLLOW_LINKS)) state = readJournal(journal); }
-        catch (IOException invalid) { /* Preserve the unreadable decision as data in the discard envelope. */ }
+        catch (IOException invalid) { discardRawJournal(journal, progress); return; }
         if (state != null && "discarding".equals(state.get("state"))) { finishDiscard(state, progress); return; }
         Set<String> affected = new LinkedHashSet<>(); boolean known = state != null;
         if (state != null) for (String key : List.of("records", "installs", "deletes")) {
@@ -488,7 +490,10 @@ final class ModStore {
         }
         Object original = null;
         if (Files.isSymbolicLink(journal.toPath())) original = ModFiles.map("link", Files.readSymbolicLink(journal.toPath()).toString());
-        else if (journal.exists()) original = ModFiles.text(journal, ModFiles.JSON_LIMIT);
+        else if (journal.exists()) {
+            try { original = ModFiles.text(journal, ModFiles.JSON_LIMIT); }
+            catch (IOException invalid) { discardRawJournal(journal, progress); return; }
+        }
         Map<String, Object> plan = ModFiles.map("schema", 1L, "state", "discarding", "committed", true,
                 "quarantine", new ArrayList<>(affected), "preserve", moves, "archive", area + "/journal.json", "original", original);
         validateDiscard(plan);
@@ -497,6 +502,62 @@ final class ModStore {
         ModFiles.atomic(journal, out -> out.write(bytes));
         progress.update("Discarding unfinished change", 0, 0, "Journal saved");
         finishDiscard(plan, progress);
+    }
+    private void discardRawJournal(File journal, ModFiles.Progress progress) throws IOException {
+        File area = ModFiles.child(root.getParentFile(), "discarded-" + ModFiles.newId()); ModFiles.mkdir(area);
+        // Rename the unreadable decision itself first: decoding or rewriting it could lose its bytes.
+        ModFiles.move(journal, ModFiles.entry(area, "journal.raw-pending"));
+        progress.update("Discarding unfinished change", 0, 0, "Unreadable journal retained");
+        finishRawDiscard(area, progress);
+    }
+    private boolean finishRawDiscards(ModFiles.Progress progress) throws IOException {
+        File parent = root.getParentFile(); if (!parent.exists()) return false;
+        boolean resumed = false;
+        try (DirectoryStream<Path> entries = Files.newDirectoryStream(parent.toPath())) {
+            for (Path entry : entries) if (entry.getFileName().toString().matches("discarded-[a-f0-9-]{36}")
+                    && Files.isDirectory(entry, LinkOption.NOFOLLOW_LINKS)) {
+                File area = ModFiles.child(parent, entry.getFileName().toString());
+                if (Files.exists(ModFiles.entry(area, "journal.raw-pending").toPath(), LinkOption.NOFOLLOW_LINKS)) {
+                    finishRawDiscard(area, progress); resumed = true;
+                }
+            }
+        }
+        return resumed;
+    }
+    private static boolean inFlightEntry(String name) {
+        return name.startsWith(".old-") || name.startsWith(".installing-") || name.startsWith(".deleting-");
+    }
+    private void finishRawDiscard(File area, ModFiles.Progress progress) throws IOException {
+        Set<String> blocked = quarantinedIds(); blocked.addAll(committedCatalog().ids);
+        for (Mod mod : readCatalog()) blocked.add(mod.id);
+        try (DirectoryStream<Path> entries = Files.newDirectoryStream(root.toPath())) {
+            for (Path entry : entries) {
+                String name = entry.getFileName().toString();
+                for (String prefix : List.of(".old-", ".installing-")) if (name.startsWith(prefix) && name.substring(prefix.length()).matches("[a-z0-9-]{1,40}")) blocked.add(name.substring(prefix.length()));
+            }
+        }
+        writeQuarantinedIds(blocked);
+        progress.update("Discarding unfinished change", 0, 0, "Quarantine saved");
+        // Without a readable rename list every in-flight entry must be kept, never orphan-cleaned.
+        // The pending raw journal remains the durable retry marker until every rename has finished.
+        int count = 0;
+        try (DirectoryStream<Path> entries = Files.newDirectoryStream(root.toPath())) {
+            for (Path entry : entries) {
+                String name = entry.getFileName().toString(); if (!inFlightEntry(name)) continue;
+                File from = ModFiles.entry(root, name), to = ModFiles.entry(area, name);
+                if (Files.exists(to.toPath(), LinkOption.NOFOLLOW_LINKS)) throw new ModFiles.Invalid("journal_endpoint", "Preservation source and destination both exist: " + name);
+                ModFiles.move(from, to);
+                progress.update("Discarding unfinished change", 0, ++count, "Preserved v143/" + name);
+            }
+        }
+        clearPendingCommit();
+        progress.update("Discarding unfinished change", 0, count, "Pending commit cleared");
+        Files.deleteIfExists(new File(root, "active.txt").toPath()); ModFiles.syncDir(root);
+        progress.update("Discarding unfinished change", 0, count, "Active plan retired");
+        File archive = ModFiles.entry(area, "journal.raw");
+        if (Files.exists(archive.toPath(), LinkOption.NOFOLLOW_LINKS)) throw new ModFiles.Invalid("journal_endpoint", "Discard journal archive already exists");
+        ModFiles.move(ModFiles.entry(area, "journal.raw-pending"), archive);
+        progress.update("Discarding unfinished change", 0, count, "Journal archived");
     }
     private void preserve(List<Object> moves, Set<String> sources, Set<String> destinations, String area, File from, String restore) throws IOException {
         String source = "v143/" + from.getName();

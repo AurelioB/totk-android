@@ -87,6 +87,51 @@ public class ModStoreProbe {
  public static void main(String[] args) throws Exception {
    File game=new File(args[1]); base(game); Api api=new Api(); ModStore store=new ModStore(game,new File(game,"private"),api);
    switch(args[0]) {
+    case "discard-raw": {
+      for(boolean oversized:List.of(false,true)){
+        int steps=0;
+        for(int point=-1;point<steps;point++){
+          File child=new File(game,(oversized?"large-":"utf8-")+point);base(child);ModStore s=new ModStore(child,new File(child,"private"),api);
+          ModStore.Mod a=install(s,"first"),b=install(s,"later");
+          File outside=new File(child,"outside");outside.mkdirs();Files.writeString(new File(outside,"keep").toPath(),"outside");
+          File kept=new File(s.root.getParentFile(),"discarded-"+ModFiles.newId());kept.mkdirs();Files.writeString(new File(kept,"keep").toPath(),"already retained");
+          Map<String,String> outsideBefore=snapshot(outside),keptBefore=snapshot(kept);
+          String stage=".installing-"+a.id,backup=".old-"+a.id,tombstone=".deleting-"+ModFiles.newId(),link=".deleting-"+ModFiles.newId();
+          cloneTree(new File(s.root,a.id),new File(s.root,stage));cloneTree(new File(s.root,a.id),new File(s.root,backup));
+          cloneTree(new File(s.root,b.id),new File(s.root,tombstone));Files.createSymbolicLink(new File(s.root,link).toPath(),outside.toPath());
+          Files.writeString(new File(s.root,".installing-hand placed").toPath(),"unknown in-flight bytes");
+          Map<String,Map<String,String>> retained=new LinkedHashMap<>();
+          for(String name:List.of(stage,backup,tombstone,link,".installing-hand placed"))retained.put(name,snapshot(new File(s.root,name)));
+          byte[] raw=oversized?ModFiles.json(ModFiles.map("padding","x".repeat(ModFiles.JSON_LIMIT))).getBytes(java.nio.charset.StandardCharsets.UTF_8):new byte[]{'{','"',(byte)0xc3,'(','"','}'};
+          File journal=new File(s.root,".transaction.json");Files.write(journal.toPath(),raw);Object inode=Files.getAttribute(journal.toPath(),"unix:ino");
+          ModLaunch.start(s.privateDir,s,false,new ModFiles.Cancel(),progress,()->{},1,42,Runnable::run,(v,n)->require(v&&n.contains("Starting without mods once"),"unreadable journal did not use normal Play recovery"));
+          require(Arrays.equals(Files.readAllBytes(journal.toPath()),raw),"Play changed unreadable journal bytes");
+          Map<String,String> privateBefore=snapshot(new File(s.privateDir,"mods"));List<String> events=new ArrayList<>();final int crash=point;
+          try{
+            s.discardRecovery((phase,bytes,files,detail)->{
+              events.add(detail);
+              if(detail.equals("Unreadable journal retained"))try{
+                require(!journal.exists()&&snapshot(new File(s.privateDir,"mods")).equals(privateBefore),"raw decision was not retained before quarantine changes");
+                for(String name:retained.keySet())require(snapshot(new File(s.root,name)).equals(retained.get(name)),"raw decision was not retained before in-flight renames");
+              }catch(IOException failed){throw new UncheckedIOException(failed);}
+              if(events.size()-1==crash)throw new IllegalStateException("injected raw discard crash");
+            });
+            require(point==-1,"raw discard crash was not injected");
+          }catch(IllegalStateException expected){require(point>=0&&expected.getMessage().equals("injected raw discard crash"),"unexpected raw discard failure");}
+          if(point==-1)steps=events.size();
+          ModStore reopened=new ModStore(child,s.privateDir,api);reopened.recover();reopened.recover();
+          File area=Arrays.stream(s.root.getParentFile().listFiles()).filter(f->new File(f,"journal.raw").isFile()).findFirst().orElseThrow();
+          File archive=new File(area,"journal.raw");
+          require(!journal.exists()&&!new File(area,"journal.raw-pending").exists()&&Arrays.equals(Files.readAllBytes(archive.toPath()),raw)&&Files.getAttribute(archive.toPath(),"unix:ino").equals(inode),"raw journal bytes/inode were not durably retained");
+          for(String name:retained.keySet())require(!Files.exists(new File(s.root,name).toPath(),LinkOption.NOFOLLOW_LINKS)&&snapshot(new File(area,name)).equals(retained.get(name)),"raw discard lost in-flight entry at "+point+": "+name);
+          require(snapshot(outside).equals(outsideBefore)&&snapshot(kept).equals(keptBefore),"raw discard followed links or changed already-kept files");
+          require(reopened.load().size()==2&&reopened.load().stream().allMatch(m->m.recoveryQuarantined)&&!reopened.plan(reopened.load(),false).contains("\nromfs\t"),"raw discard did not quarantine the catalog");
+          ModLaunch.start(s.privateDir,reopened,false,new ModFiles.Cancel(),progress,()->{},2,42,Runnable::run,(v,n)->require(!v&&n.isEmpty(),"raw discard did not resume normal Play"));
+          reopened.revalidate(a.id,new ModFiles.Cancel(),progress);reopened.revalidate(b.id,new ModFiles.Cancel(),progress);
+          require(reopened.plan(reopened.load(),false).contains("\nromfs\t"+a.id+"\t")&&reopened.plan(reopened.load(),false).contains("\nromfs\t"+b.id+"\t"),"raw discard prevented validated mods from resuming");
+        }
+      }break;
+    }
     case "discard-crashes": {
       int steps=0;
       for(int point=-1;point<steps;point++){
@@ -165,7 +210,13 @@ public class ModStoreProbe {
         store.discardRecovery(progress);store.recover();require(!journal.exists()&&store.load().stream().allMatch(m->m.recoveryQuarantined)&&!store.plan(store.load(),false).contains("\nromfs\t"),"Discard activated unfinished changes");
         ModStore reopened=new ModStore(game,store.privateDir,api);require(reopened.load().stream().allMatch(m->m.recoveryQuarantined)&&!reopened.plan(reopened.load(),false).contains("\nromfs\t"),"discard quarantine did not survive store recreation");
         File area=Arrays.stream(store.root.getParentFile().listFiles()).filter(f->f.getName().startsWith("discarded-")).findFirst().orElseThrow();
-        require(new File(area,"journal.json").isFile()&&Arrays.stream(area.list()).filter(n->n.startsWith(".installing-")).count()==2,"Discard did not preserve journal/staged bytes");
+        require(new File(area,args[0].equals("recovery-malformed")?"journal.raw":"journal.json").isFile()&&Arrays.stream(area.list()).filter(n->n.startsWith(".installing-")).count()==2,"Discard did not preserve journal/staged bytes");
+        if(args[0].equals("recovery-malformed")){
+          require(Files.readString(new File(area,"journal.raw").toPath()).equals(decision)&&snapshot(new File(area,".old-"+a)).equals(oldBefore)&&snapshot(new File(area,".installing-"+a)).equals(stagedBefore),"unreadable discard lost journal/backup/staged bytes");
+          require(!new File(store.root,a).exists(),"unreadable discard inferred a backup restore");
+          store.revalidate(b,new ModFiles.Cancel(),progress);
+          ModLaunch.start(store.privateDir,store,false,new ModFiles.Cancel(),progress,()->{},3,42,Runnable::run,(v,n)->require(!v&&n.isEmpty(),"unreadable discard did not resume normal Play"));break;
+        }
         store.revalidate(a,new ModFiles.Cancel(),progress);require(store.plan(store.load(),false).contains("\nromfs\t"+a+"\t")&&!store.plan(store.load(),false).contains("\nromfs\t"+b+"\t"),"validation did not release exactly one affected mod");
         File payload=new File(store.root,b+"/base/romfs/Pack/original");Files.writeString(payload.toPath(),"damaged");
         try{store.revalidate(b,new ModFiles.Cancel(),progress);throw new AssertionError("damaged discarded mod validated");}catch(ModFiles.Invalid expected){}
@@ -856,6 +907,11 @@ class ModStoreTests(unittest.TestCase):
                 result = subprocess.run(['java', *JAVA_FLAGS, '-cp', str(self.classes), 'com.aure.totk.setup.ModStoreProbe', mode,
                                          tempfile.mkdtemp(dir=self.work)], capture_output=True, text=True, timeout=45)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_unreadable_discard_preserves_raw_journal_and_inflight_entries_across_crashes(self):
+        result = subprocess.run(['java', *JAVA_FLAGS, '-cp', str(self.classes), 'com.aure.totk.setup.ModStoreProbe', 'discard-raw',
+                                 tempfile.mkdtemp(dir=self.work)], capture_output=True, text=True, timeout=45)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_adoption_retention_and_migration(self):
         for mode in ('adopt-bound', 'adopt-migration', 'adopt-upgrade'):
