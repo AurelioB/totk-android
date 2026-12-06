@@ -768,10 +768,12 @@ CgImg *cg_tex_decode(const uint8_t *data, size_t n, const CgTex *t, SeedErr *err
         if (!linear && errno == ERANGE) { seed_err(err, "internal", "Truncated BNTX mip (%s)", t->name); return NULL; }
     }
     CgImg *src = linear ? cg_new(CG_RGBA, (int)w, (int)h) : NULL, *out = NULL;
-    uint32_t *bgra = src ? malloc(w * h * 4) : NULL;
-    if (!bgra) { seed_err(err, "internal", "Out of memory decoding %s", t->name); goto done; }
+    if (!src) { seed_err(err, "internal", "Out of memory decoding %s", t->name); goto done; }
     uint8_t *px = src->p;
     if (astc || fmt >= 0x1a) {
+        /* Decode straight into the output (calloc'd, so aligned; the decoders write only within w x h through
+           copy_block), then swizzle each pixel in place: it is read whole before its own 4 bytes are written. */
+        uint32_t *bgra = (uint32_t *)px;
         if (astc) cg_astc(linear, (long)w, (long)h, bw, bh, bgra);
         else if (fmt == 0x1a) cg_bc1(linear, (long)w, (long)h, bgra);
         else if (fmt == 0x1c) cg_bc3(linear, (long)w, (long)h, bgra);
@@ -779,7 +781,7 @@ CgImg *cg_tex_decode(const uint8_t *data, size_t n, const CgTex *t, SeedErr *err
         else if (fmt == 0x1e) cg_bc5(linear, (long)w, (long)h, bgra);
         else cg_bc7(linear, (long)w, (long)h, bgra);
         for (size_t i = 0; i < w * h; i++) {   /* frombytes(..., 'raw', 'BGRA') */
-            uint32_t v = bgra[i];
+            uint32_t v; memcpy(&v, px + i * 4, 4);
             px[i * 4] = (uint8_t)(v >> 16); px[i * 4 + 1] = (uint8_t)(v >> 8); px[i * 4 + 2] = (uint8_t)v; px[i * 4 + 3] = (uint8_t)(v >> 24);
         }
     } else {
@@ -802,6 +804,6 @@ CgImg *cg_tex_decode(const uint8_t *data, size_t n, const CgTex *t, SeedErr *err
         }
     out = src; src = NULL;
 done:
-    free(bgra); free(linear); cg_free(src);
+    free(linear); cg_free(src);
     return out;
 }

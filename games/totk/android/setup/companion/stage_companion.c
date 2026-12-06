@@ -530,7 +530,11 @@ static int texture_task(Stage *s, SeedDecoder *dec, const TexJob *j) {
         if (atomic_fetch_sub(&s->overview_left[j->overview_layer], 1) == 1) {   /* the layer's last tile: all pasted */
             char rel[64];
             snprintf(rel, sizeof rel, "map/%s/overview.webp", LAYERS[j->overview_layer][1]);
-            if (cg_save_webp(&s->out, ov, rel, 80)) goto done;
+            /* Every paste of this layer came before its decrement, so nothing reads the overview after this:
+               free it now rather than at the end of the stage (19.2 MB each, overlapping the shader stage). */
+            int bad = cg_save_webp(&s->out, ov, rel, 80);
+            cg_free(ov); s->overview[j->overview_layer] = NULL;
+            if (bad) goto done;
         }
     }
     rc = 0;

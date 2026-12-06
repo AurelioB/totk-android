@@ -72,7 +72,7 @@ static void stores(void) {
     for (int failure = PCACHE_FAIL_ALLOC; failure <= PCACHE_FAIL_DIRSYNC; failure++) {
         pcache_store s = {0}; CHECK(pcache_reserve(&s, sizeof old_blob), "fixture allocation");
         memcpy(s.data, old_blob, sizeof old_blob); CHECK(pcache_replace(&s, path, sizeof old_blob), "old file installed durably");
-        if (failure == PCACHE_FAIL_ALLOC) { free(s.data); s.data = NULL; s.capacity = 0; }
+        if (failure == PCACHE_FAIL_ALLOC) pcache_free(&s);
         s.fail = failure;
         pcache_policy p = {.saved_size = sizeof old_blob, .dirty_since = seconds(2), .last_save = seconds(1)};
         pcache_policy before = p;
@@ -88,7 +88,11 @@ static void stores(void) {
         void *pointer = s.data; size_t capacity = s.capacity; uint64_t allocations = s.allocations;
         CHECK(pcache_snapshot(&s, path, synthetic_query, NULL, &size), "subsequent snapshot succeeds");
         CHECK(s.data == pointer && s.capacity == capacity && s.allocations == allocations, "scratch is retained and reused without reallocation");
-        free(s.data);
+        pcache_release(&s);
+        CHECK(s.data == pointer && s.capacity == capacity && s.allocations == allocations, "releasing the scratch's pages keeps it");
+        CHECK(pcache_snapshot(&s, path, synthetic_query, NULL, &size) && matches(path, new_blob, sizeof new_blob),
+              "a snapshot after the release installs the complete blob");
+        pcache_free(&s);
     }
     pcache_store s = {0};
     CHECK(pcache_snapshot(&s, path, synthetic_query, NULL, &size), "atomic reader fixture installed");
@@ -102,7 +106,7 @@ static void stores(void) {
     }
     atomic_store(&reader_stop, 1); pthread_join(reader, NULL);
     CHECK(!atomic_load(&reader_bad), "concurrent reader sees only complete old/new files");
-    free(s.data);
+    pcache_free(&s);
     unlink(path);
 }
 static void context_fixture(const char *path, pcache_identity *id, const void *blob, size_t size) {

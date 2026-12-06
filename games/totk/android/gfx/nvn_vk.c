@@ -1029,6 +1029,7 @@ static pthread_mutex_t g_pool_mu = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t g_pool_identity;
 static uint64_t g_pool_bytes, g_pool_cpu;
 static uint64_t g_wb_alias_maps, g_wb_alias_bytes;   /* g_pool_mu; one mapping per supported K_OWN */
+static uint64_t g_pool_released_bytes, g_pool_release_ns;   /* g_pool_mu; guest shmem freed behind dma-buf pools */
 /* Address index for resolve(): GPU-backed spans sorted by start, plus elementary segments naming the furthest-reaching
    span. An early large pool kept the old prefix-max backscan linear; resolve_local was 10.6% of recording at Lookout Landing. */
 typedef struct { uintptr_t lo, end; VkBuffer buf; uint64_t off; } span_t;   /* off: buffer offset of lo */
@@ -1158,6 +1159,15 @@ static int back_pool(pool_ent *e) {
     void *tmp = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     if (tmp == MAP_FAILED) DIE("pool %#llx+%#zx: mapping the dma-buf: %s", (unsigned long long)e->base, size, strerror(errno));
     memcpy(tmp, (void *)e->base, size);
+#ifdef MADV_REMOVE
+    {   /* MAP_FIXED below only drops this view: the guest's shared object would keep these pages (the memcpy has just
+           allocated any untouched ones) for the rest of the session, outside every mapping, so RSS never shows them. */
+        uint64_t start = host_now_ns();
+        if (!madvise((void *)e->base, size, MADV_REMOVE)) g_pool_released_bytes += size;
+        else { static int said; if (!said++) LOGV("pool %#llx+%#zx: releasing the replaced guest pages: %s (they stay committed)", (unsigned long long)e->base, size, strerror(errno)); }
+        g_pool_release_ns += host_now_ns() - start;
+    }
+#endif
     mapping_forget(e->base, e->end);   /* MAP_FIXED failure may already have changed the old mapping */
     if (mmap((void *)e->base, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0) != (void *)e->base)
         DIE("pool %#llx+%#zx: mapping the dma-buf at the guest address: %s", (unsigned long long)e->base, size, strerror(errno));
@@ -1995,19 +2005,21 @@ static void arena_reset(arena_t *a, int max_bos) {
         arena_compacts[kind]++; arena_compact_ns[kind] += host_now_ns() - start;
     } else for (int i = 0; i < a->nchunk; i++) a->chunks[i].used = 0;
 }
-/* TOTK_VK_STAGING_RETAIN_MB (default unset: no cap). A slot's transient arena holds the staging of its texture uploads
+/* TOTK_VK_STAGING_RETAIN_MB (default 32; 4096 = in effect no cap). A slot's transient arena holds the staging of its texture uploads
    (vk_res.c), and arena_reset keeps whatever a submission needed, compacted into one high-water chunk: a burst of
    uploads at an area transition stays allocated in that slot for the session. With N, each slot keeps at most N MiB
    after its reset (whole chunks, oldest first, and a high-water hint clipped to N); a later submission that needs more
-   allocates it again. Live (totk.ctl) at each slot open, after the slot's fence. */
-static int g_staging_retain_launch = -1;   /* MiB, -1: no cap; parsed once (pthread_once) */
+   allocates it again. Live (totk.ctl) at each slot open, after the slot's fence. The default caps the eight slots at
+   256 MiB after any burst, well above a slot's steady upload staging, so only bursts are trimmed. */
+static int g_staging_retain_launch = 32;   /* MiB (-1: no cap, tests only); parsed once (pthread_once) */
 static _Atomic uint64_t g_staging_trims, g_staging_trimmed;
 static pthread_once_t g_staging_once = PTHREAD_ONCE_INIT;
 static void staging_retain_parse(void) {
     const char *e = getenv("TOTK_VK_STAGING_RETAIN_MB");
     if (e && *e) { long n = atol(e); g_staging_retain_launch = n < 8 ? 8 : n > 4096 ? 4096 : (int)n; }
-    if (g_staging_retain_launch < 0) LOGV("staging retention: no cap (TOTK_VK_STAGING_RETAIN_MB unset: each slot keeps its upload high-water)");
-    else LOGV("staging retention: %d MiB per slot (TOTK_VK_STAGING_RETAIN_MB; %d slots)", g_staging_retain_launch, RING);
+    if (g_staging_retain_launch < 0) LOGV("staging retention: no cap (each slot keeps its upload high-water)");
+    else LOGV("staging retention: %d MiB per slot (%s; %d slots)", g_staging_retain_launch,
+              e && *e ? "TOTK_VK_STAGING_RETAIN_MB" : "default; TOTK_VK_STAGING_RETAIN_MB=4096 for in effect no cap", RING);
 }
 static int staging_retain_mb(void) {
     static totk_live_cache live; static _Atomic int reported = -2;
@@ -6496,6 +6508,13 @@ void vk_mem_report(void) {
         pthread_mutex_unlock(&g_pool_mu);
         LOGV("memory write-back aliases: mappings %llu, bytes %llu (backend-private RW dma-buf; not guest pools)",
             (unsigned long long)maps, (unsigned long long)bytes);
+    }
+    {
+        pthread_mutex_lock(&g_pool_mu);
+        uint64_t released = g_pool_released_bytes, release_ns = g_pool_release_ns;
+        pthread_mutex_unlock(&g_pool_mu);
+        if (released) LOGV("memory pool backing: %.1f MiB of replaced guest pages released in %.3f ms total",
+            released / 1048576.0, release_ns / 1e6);
     }
     vk_wb_alias_report("periodic");
     uint64_t chunk = 0, nchunk = 0, ndp = 0, posts = 0;

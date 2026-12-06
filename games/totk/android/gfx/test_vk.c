@@ -1162,11 +1162,13 @@ static void arena_check_copy(VkBuffer source, VkDeviceSize offset, VkBuffer dest
     vkCmdCopyBuffer(vk_cb(), source, destination, 1, &copy);
 }
 uint64_t vk_test_slot_arena_bytes(void);
-/* TOTK_VK_STAGING_RETAIN_MB: a 45 MiB burst of staging in one slot (five 9 MiB uploads' worth), then 16 quiet
-   submissions through every slot. Retained slot-arena bytes before/after; with a cap, the burst slot keeps at most it. */
+/* TOTK_VK_STAGING_RETAIN_MB (unset: the 32 MiB default): a 45 MiB burst of staging in one slot (five 9 MiB uploads'
+   worth), then 16 quiet submissions through every slot. Retained slot-arena bytes before/after; with a cap, each slot
+   keeps at most it, and a cap of 64 or more (4096: in effect none) keeps the burst slot's high-water. */
 static int staging_retain_checks(void) {
     mtl_init();
-    const char *e = getenv("TOTK_VK_STAGING_RETAIN_MB"); long cap = e && *e ? atol(e) : -1;
+    const char *e = getenv("TOTK_VK_STAGING_RETAIN_MB"); long cap = e && *e ? atol(e) : 32;
+    cap = cap < 8 ? 8 : cap > 4096 ? 4096 : cap;   /* as the backend parses it */
     uint64_t base = vk_test_slot_arena_bytes();
     mtl_sub_begin();
     for (int i = 0; i < 5; i++) { VkBuffer b; VkDeviceSize o; memset(vk_transient(9u << 20, 256, &b, &o), 0x30 + i, 256); }
@@ -1179,8 +1181,8 @@ static int staging_retain_checks(void) {
     uint64_t settled = vk_test_slot_arena_bytes();
     printf("staging-retain cap=%ld MiB/slot: slot arenas %.1f MiB before, %.1f MiB after the burst, %.1f MiB after 16 quiet submissions\n",
         cap, base / 1048576.0, burst / 1048576.0, settled / 1048576.0);
-    if (cap < 0) CHECK(settled >= (45u << 20), "without a cap the burst slot keeps its high-water (%.1f MiB)", settled / 1048576.0);
-    else CHECK(settled <= (uint64_t)8 * ((uint64_t)(cap < 8 ? 8 : cap) << 20), "each slot keeps at most the cap (%.1f MiB)", settled / 1048576.0);
+    if (cap >= 64) CHECK(settled >= (45u << 20), "a cap above the burst keeps its high-water (%.1f MiB)", settled / 1048576.0);
+    else CHECK(settled <= (uint64_t)8 * ((uint64_t)cap << 20), "each slot keeps at most the cap (%.1f MiB)", settled / 1048576.0);
     printf("%s: staging retain %d checks, %d failed\n", fails ? "FAILED" : "ok", checks, fails);
     return fails != 0;
 }

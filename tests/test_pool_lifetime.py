@@ -288,7 +288,7 @@ class PoolLifetimeParity(unittest.TestCase):
         acd_res, acd_pool, acd_vpool = self.sources['acd']
         for name in ('stor_key_of', 'tex_mark_gpu_written_inner', 'vk_wb_range_gone'):
             self.assertEqual(fixture.function(main_res, name), fixture.function(acd_res, name), name)
-        for name in ('add_range', 'back_pool', 'pool_remove_locked', 'pool_retired', 'mtl_vpool_del',
+        for name in ('add_range', 'pool_remove_locked', 'pool_retired', 'mtl_vpool_del',
                      'mtl_vpool_add', 'mtl_vpool_release', 'mtl_pool_finalize'):
             self.assertEqual(fixture.function(main_pool, name), fixture.function(acd_pool, name), name)
         # The sole unback exception is view retirement AFTER guest-page restoration.
@@ -303,6 +303,20 @@ class PoolLifetimeParity(unittest.TestCase):
         main_unback = fixture.function(main_pool, 'unback_pool')
         self.assertEqual(fixture.function(acd_pool, 'unback_pool'),
                          main_unback.replace('    vkDestroyBuffer', retirement + '    vkDestroyBuffer', 1))
+        # The sole back_pool exception releases the guest pages the dma-buf replaces, between the copy and the remap.
+        release = """#ifdef MADV_REMOVE
+    {   /* MAP_FIXED below only drops this view: the guest's shared object would keep these pages (the memcpy has just
+           allocated any untouched ones) for the rest of the session, outside every mapping, so RSS never shows them. */
+        uint64_t start = host_now_ns();
+        if (!madvise((void *)e->base, size, MADV_REMOVE)) g_pool_released_bytes += size;
+        else { static int said; if (!said++) LOGV("pool %#llx+%#zx: releasing the replaced guest pages: %s (they stay committed)", (unsigned long long)e->base, size, strerror(errno)); }
+        g_pool_release_ns += host_now_ns() - start;
+    }
+#endif
+"""
+        copy = '    memcpy(tmp, (void *)e->base, size);\n'
+        main_back = fixture.function(main_pool, 'back_pool')
+        self.assertEqual(fixture.function(acd_pool, 'back_pool'), main_back.replace(copy, copy + release, 1))
         self.assertEqual(main_vpool, acd_vpool)
 
 

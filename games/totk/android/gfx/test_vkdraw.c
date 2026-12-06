@@ -3638,6 +3638,15 @@ int main(int argc, char **argv) {
             }
             VkDescriptorSetLayoutBinding many = {0, VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, 1025, VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
             CHECK(!vk_desc_layout_fits(&many, 1, why, sizeof why) && strstr(why, "exceed"), "a set larger than a pool is refused: %s", why);
+            /* Counts are checked against the recorder shape (a quarter of the primary one, floor 512): exactly the
+               limit fits, one more is refused, so a set that passes always fits a fresh recorder pool. */
+            static const uint32_t recorder_limit[VK_DESC_POOL_TYPES] = {2048, 8192, 2048, 512, 512, 512, 8192, 2048};
+            for (unsigned t = 0; t < VK_DESC_POOL_TYPES; t++) {
+                VkDescriptorSetLayoutBinding at = {0, vk_desc_pool_sizes[t].type, recorder_limit[t], VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
+                CHECK(vk_desc_layout_fits(&at, 1, why, sizeof why), "type %d at the recorder limit %u fits: %s", (int)at.descriptorType, recorder_limit[t], why);
+                at.descriptorCount++;
+                CHECK(!vk_desc_layout_fits(&at, 1, why, sizeof why) && strstr(why, "exceed"), "type %d above the recorder limit is refused", (int)at.descriptorType);
+            }
         }
         /* Primary slots through real submissions: 100 sets per submission, eight warm-up submissions (one per ring
            slot), then two more passes of the ring. Each set is checked out once per submission. */

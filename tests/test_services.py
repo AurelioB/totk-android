@@ -67,6 +67,11 @@ class ServiceTests(unittest.TestCase):
                     self.assertEqual('AllocateAddressRegion' in run.stderr, expected)
                     self.assertEqual('AllocateMemoryPages' in run.stderr, expected)
 
+    def test_stack_move_round_trip_releases_dead_copies(self):
+        run = subprocess.run([str(self.probe), 'stack-move'], capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn('stack-move ok', run.stdout)
+
 
 if __name__ == '__main__':
     unittest.main()

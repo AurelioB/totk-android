@@ -3,6 +3,25 @@
 All notable changes to TotK Native for Android (`com.aure.totk`). The app follows [semantic versioning](https://semver.org);
 the game version it runs is shown separately. versionCode = major × 10000 + minor × 100 + patch.
 
+## Unreleased
+
+### Graphics
+- Use less memory while playing, with no change to frame pacing intended:
+  - Free the game memory a graphics pool's GPU copy replaces, which stayed allocated for the whole session (outside
+    the app's reported memory, so it never showed in RSS).
+  - Size the background recorders' descriptor pools for the sets they hold (about 1.9 MiB of driver memory each,
+    instead of 7.4 MiB).
+  - Return the pipeline-cache save buffer's memory between saves, instead of keeping the whole cache resident.
+  - Keep at most 32 MiB of texture-upload staging per frame slot after a burst of uploads, instead of each slot's
+    largest burst. `TOTK_VK_STAGING_RETAIN_MB=4096` in `totk.env` keeps the old behaviour.
+  - Release the pages a moved guest thread stack leaves behind, and skip about 7 MiB of diagnostic tables that were
+    filled in even when their diagnostics were off.
+
+### Setup
+- Lower setup's peak memory while the second-screen art and shader stages run together: free each map overview once
+  it is saved, and decode block-compressed textures without a second full-size buffer. Size the shader translators
+  from the memory available when translation starts, not before the shader scan.
+
 ## 1.3.0 (versionCode 10300), game 1.4.3
 
 Released 2026-12-05 as a pre-release.

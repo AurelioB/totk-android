@@ -245,6 +245,7 @@ static void *saver(void *unused) {
         if (save && !query_failed) {
             void *key_snapshot = vk_pipeline_keys_snapshot();
             ok = pcache_snapshot(&store, cache_path, query, NULL, &size);
+            pcache_release(&store);   /* saves are a minute or more apart: don't keep the blob resident between them */
             if (ok) {
                 pcache_saved(&policy, now, gen, size); saves++;
                 if (atomic_load_explicit(&generation, memory_order_acquire) != gen) policy.dirty_since = now;
@@ -271,7 +272,7 @@ static void *saver(void *unused) {
             pthread_cond_timedwait(&cv, &mu, &wake);
         }
     }
-    free(store.data); store.data = NULL; store.capacity = 0;
+    pcache_free(&store);
     pthread_mutex_unlock(&mu); return NULL;
 }
 void vk_pcache_start(const char *path, size_t loaded_size) {
