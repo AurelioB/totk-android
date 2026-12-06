@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #define PCACHE_SECOND 1000000000ull
@@ -49,13 +50,26 @@ static inline int pcache_fault(pcache_store *s, int step) {
 #endif
     return 0;
 }
-/* Retain geometric headroom: no allocation or page disposal on subsequent small growth. */
+/* Retain geometric headroom of address space: no allocation on subsequent small growth. The scratch is a private
+   anonymous mapping of its own, so pcache_release can hand its pages back between snapshots (the whole blob, tens of
+   MiB, would otherwise stay resident for the session) without freeing it or touching allocator-owned memory. */
+static inline void pcache_free(pcache_store *s) {
+    if (s->data) munmap(s->data, s->capacity);
+    s->data = NULL; s->capacity = 0;
+}
 static inline int pcache_reserve(pcache_store *s, size_t size) {
     if (size <= s->capacity) return 1;
-    if (pcache_fault(s, PCACHE_FAIL_ALLOC) || size > SIZE_MAX - size / 8 - (1u << 20)) return 0;
-    size_t capacity = size + size / 8 + (1u << 20);
-    void *data = realloc(s->data, capacity); if (!data) return 0;
+    size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    if (pcache_fault(s, PCACHE_FAIL_ALLOC) || size > SIZE_MAX - size / 8 - (1u << 20) - page) return 0;
+    size_t capacity = (size + size / 8 + (1u << 20) + page - 1) & ~(page - 1);
+    void *data = mmap(NULL, capacity, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (data == MAP_FAILED) return 0;
+    if (s->data) { memcpy(data, s->data, s->capacity); munmap(s->data, s->capacity); }
     s->data = data; s->capacity = capacity; s->allocations++; return 1;
+}
+/* After a snapshot: the next one rewrites the scratch from the start, so its pages can go (they read as zeros). */
+static inline void pcache_release(pcache_store *s) {
+    if (s->data) madvise(s->data, s->capacity, MADV_DONTNEED);
 }
 static inline int pcache_replace(pcache_store *s, const char *path, size_t size) {
     char tmp[1200], dir[1200];

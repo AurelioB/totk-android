@@ -275,6 +275,7 @@ int seed_run(SetupCtx *c, const char *romfs_dir, const char *rewritten_dir, cons
     /* Each service holds its own working memory. Five, not eight: on the Thor eight services held the prime core at ~95 °C
        and throttled it, while five took 57.6 s instead of 53.7 s for the whole translation. */
     int workers = cpus() < 5 ? cpus() : 5;
+    avail = mem_available();   /* again: the inventory (and the companion stage alongside) ran since the first reading */
     if ((uint64_t)workers * WORKER_MEMORY > avail) workers = (int)(avail / WORKER_MEMORY) ? (int)(avail / WORKER_MEMORY) : 1;
     if (opt->workers > 0) workers = opt->workers;
     if ((size_t)workers > plan.ngroups) workers = plan.ngroups ? (int)plan.ngroups : 1;

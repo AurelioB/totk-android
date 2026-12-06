@@ -551,6 +551,15 @@ const VkDescriptorPoolSize vk_desc_pool_sizes[VK_DESC_POOL_TYPES] = {
     {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 8192}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2048},
     {VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 2048}, {VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, 1024},
     {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 32768}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 8192}};
+/* A recorder context's pool holds REC_POOL_SETS (1024) sets, a quarter of a primary slot's: the same descriptors per
+   set, so a quarter of each count (~1.9 MiB instead of ~7.4 MiB of driver memory per pool), but never below 512 so
+   that any one layout still fits a fresh pool. Same types, in the same order. */
+static const VkDescriptorPoolSize rec_desc_pool_sizes[VK_DESC_POOL_TYPES] = {
+    {VK_DESCRIPTOR_TYPE_SAMPLER, 2048}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 8192},
+    {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 2048}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 512},
+    {VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 512}, {VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, 512},
+    {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 8192}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2048}};
+/* Checked against the smaller of the two shapes, so a layout that passes fits a fresh pool of either kind. */
 int vk_desc_layout_fits(const VkDescriptorSetLayoutBinding *bindings, uint32_t count, char *why, size_t size) {
     uint64_t need[VK_DESC_POOL_TYPES] = {0};
     for (uint32_t i = 0; i < count; i++) {
@@ -562,9 +571,12 @@ int vk_desc_layout_fits(const VkDescriptorSetLayoutBinding *bindings, uint32_t c
             return 0;
         }
         need[t] += bindings[i].descriptorCount;
-        if (need[t] > vk_desc_pool_sizes[t].descriptorCount) {
+        uint32_t limit = vk_desc_pool_sizes[t].descriptorCount;
+        if (rec_desc_pool_sizes[t].type != vk_desc_pool_sizes[t].type) limit = 0;   /* the shapes must list the same types */
+        else if (rec_desc_pool_sizes[t].descriptorCount < limit) limit = rec_desc_pool_sizes[t].descriptorCount;
+        if (need[t] > limit) {
             snprintf(why, size, "%llu descriptors of type %d exceed a pool's %u",
-                (unsigned long long)need[t], (int)bindings[i].descriptorType, vk_desc_pool_sizes[t].descriptorCount);
+                (unsigned long long)need[t], (int)bindings[i].descriptorType, limit);
             return 0;
         }
     }
@@ -572,19 +584,19 @@ int vk_desc_layout_fits(const VkDescriptorSetLayoutBinding *bindings, uint32_t c
 }
 /* Approximate driver memory of one pool, for the descriptors line: every declared descriptor at 64 bytes, a combined
    image sampler at 128 and a sampler at 16 (Adreno descriptor sizes; a driver that reserves a pool's descriptors at
-   creation keeps them while the pool exists, used or reset). ~7.4 MiB. */
-static uint64_t desc_pool_bytes(void) {
+   creation keeps them while the pool exists, used or reset). ~7.4 MiB for a primary pool, ~1.9 MiB for a recorder's. */
+static uint64_t desc_pool_bytes(const VkDescriptorPoolSize *sizes) {
     uint64_t bytes = 0;
     for (unsigned t = 0; t < VK_DESC_POOL_TYPES; t++)
-        bytes += (uint64_t)vk_desc_pool_sizes[t].descriptorCount *
-            (vk_desc_pool_sizes[t].type == VK_DESCRIPTOR_TYPE_SAMPLER ? 16 :
-             vk_desc_pool_sizes[t].type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER ? 128 : 64);
+        bytes += (uint64_t)sizes[t].descriptorCount *
+            (sizes[t].type == VK_DESCRIPTOR_TYPE_SAMPLER ? 16 :
+             sizes[t].type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER ? 128 : 64);
     return bytes;
 }
 #ifdef TOTK_VK_TESTS
 void vk_record_test_descriptor_retained(uint64_t out[4]) {
     out[0] = atomic_load(&memory_dpools); out[1] = atomic_load(&memory_primary_dpools);
-    out[2] = atomic_load(&stock_sets_retained); out[3] = desc_pool_bytes();
+    out[2] = atomic_load(&stock_sets_retained); out[3] = desc_pool_bytes(vk_desc_pool_sizes);
 }
 void vk_record_test_stock_events(uint64_t out[VK_DESC_STOCK_REASONS + 1]) { stock_totals(out); }
 #endif
@@ -609,7 +621,7 @@ static uint32_t alloc_sets(void *owner, VkDescriptorSetLayout layout, uint32_t c
         if (c->curdp + 1 < c->ndp) { c->curdp++; c->sets = 0; continue; }
         if (fresh) DIE("recorder descriptor set exceeds a fresh pool");
         VkDescriptorPoolCreateInfo pi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = REC_POOL_SETS,
-            .poolSizeCount = VK_DESC_POOL_TYPES, .pPoolSizes = vk_desc_pool_sizes};
+            .poolSizeCount = VK_DESC_POOL_TYPES, .pPoolSizes = rec_desc_pool_sizes};
         if (c->ndp == c->capdp) { c->capdp = c->capdp ? c->capdp * 2 : 4; c->dp = VK_REALLOC(c->dp, c->capdp * sizeof *c->dp); }
         VKCHECK(vkCreateDescriptorPool(V.dev, &pi, NULL, &c->dp[c->ndp++]));
         atomic_fetch_add_explicit(&memory_dpools, 1, memory_order_relaxed);
@@ -1664,7 +1676,7 @@ void vk_record_stats(uint64_t frame) {
             (now[2] - previous[2]) / 300.0, (now[3] - previous[3]) / 300.0, (now[4] - previous[4]) / 300.0,
             (now[5] - previous[5]) / 300.0, (now[6] - previous[6]) / 300.0, (now[7] - previous[7]) / 300.0,
             (unsigned long long)(recorder_pools + primary_pools), (unsigned long long)recorder_pools,
-            (unsigned long long)primary_pools, (recorder_pools + primary_pools) * desc_pool_bytes() / 1048576.0,
+            (unsigned long long)primary_pools, (recorder_pools * desc_pool_bytes(rec_desc_pool_sizes) + primary_pools * desc_pool_bytes(vk_desc_pool_sizes)) / 1048576.0,
             (unsigned long long)atomic_load_explicit(&stock_sets_retained, memory_order_relaxed), vk_desc_stock_ceiling(),
             (stock_now[VK_DESC_STOCK_OFF] - stock_previous[VK_DESC_STOCK_OFF]) / 300.0,
             (stock_now[VK_DESC_STOCK_PRESSURE] - stock_previous[VK_DESC_STOCK_PRESSURE]) / 300.0,

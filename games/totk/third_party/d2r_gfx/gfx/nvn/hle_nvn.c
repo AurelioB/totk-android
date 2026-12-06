@@ -1075,7 +1075,7 @@ NVN(nvnCommandBufferBeginRecording, void, NVNcommandBuffer *c) {
 typedef struct { uintptr_t ctl_lo, ctl_hi; uint8_t *copy; uint64_t stale_at; uint32_t token; } cmd_copy;   // stale_at: submit count when its memory was re-added (0 = live); token: its mark is in the control memory (copy_token_write)
 static uint64_t g_submits;
 /* Recently freed handles, to report what a later use of a freed handle looked like. */
-#define FREED_RING 65536
+#define FREED_RING 4096   /* diagnostics only (192 KiB); a power of two keeps g_nfreed % FREED_RING continuous across wrap */
 static struct { uintptr_t h; uint64_t freed_at, stale_at, used_at, made_at; uintptr_t lo; } g_freed[FREED_RING]; static unsigned g_nfreed;
 static size_t g_ncopies;
 /* TOTK: copies indexed by the 4 KiB page of their control-memory position (a copy covers one byte, ctl_lo). Releasing a

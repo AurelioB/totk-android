@@ -31,9 +31,11 @@ static sem_t report_sem;
 static void *report_worker(void *unused);
 #endif
 static void initialize(void) {
-    for (unsigned i = 0; i < FT_RING; i++) atomic_flag_clear(&ring[i].lock);
     const char *e = getenv("TOTK_FRAME_TIMELINE");
     int on = e && !strcmp(e, "1");
+    /* Only when on: each entry is ~4.4 KB, so clearing all of them faults in ~4 MiB of .bss
+       that a disabled timeline never uses. */
+    if (on) for (unsigned i = 0; i < FT_RING; i++) atomic_flag_clear(&ring[i].lock);
 #ifndef TOTK_FRAME_TIMELINE_TEST
     if (on) {
         pthread_t thread;

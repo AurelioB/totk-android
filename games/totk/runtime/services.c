@@ -174,6 +174,16 @@ static void memory_init(void) {
 static pthread_mutex_t memory_lock=PTHREAD_MUTEX_INITIALIZER;
 typedef struct{uint64_t dst,src,size;} StackMap;static StackMap stack_maps[4096];static unsigned nstack_maps;
 static int overlaps(uint64_t a,uint64_t n,uint64_t b,uint64_t m){return a<b+m&&b<a+n;}
+/* A moved stack's dead copy (the source while moved, a destination unit after copy-back) is otherwise kept resident by
+   the shared object behind guest memory; PROT_NONE alone does not return its pages. The range must still be writable
+   (older kernels refuse MADV_REMOVE otherwise). Contents are dead, so a refusal only leaves the pages committed. */
+static void stack_release(uint64_t at,uint64_t size){
+#if !defined(__APPLE__)
+ if(madvise((void *)at,size,MADV_REMOVE)){static int said;if(!said++)fprintf(stderr,"[totk] moved-stack page release refused (%s): pages stay committed\n",strerror(errno));}
+#else
+ (void)at;(void)size;
+#endif
+}
 static uint64_t stack_move(int unmap,uint64_t dst,uint64_t src,uint64_t size){
  if(!size||((dst|src|size)&4095))return 0xcc01;
  if(dst<STACK_START||size>STACK_SIZE||dst-STACK_START>STACK_SIZE-size)return 0xdc01;
@@ -192,11 +202,12 @@ static uint64_t stack_move(int unmap,uint64_t dst,uint64_t src,uint64_t size){
   if(shi>slo&&runtime_mprotect((void *)slo,shi-slo,PROT_READ|PROT_WRITE,NVN_DIRTY_MP_STACK))runtime_fail("restore moved stack source");
   memcpy((void *)src,(const void *)dst,size);stack_maps[found]=stack_maps[--nstack_maps];
   for(uint64_t page=lo;page<hi;page+=0x4000){int used=0;for(unsigned i=0;i<nstack_maps;i++)if(overlaps(page,0x4000,stack_maps[i].dst,stack_maps[i].size))used=1;
-   if(!used&&runtime_mprotect((void *)page,0x4000,PROT_NONE,NVN_DIRTY_MP_STACK))runtime_fail("decommit moved stack");}
+   if(!used){stack_release(page,0x4000);if(runtime_mprotect((void *)page,0x4000,PROT_NONE,NVN_DIRTY_MP_STACK))runtime_fail("decommit moved stack");}}
  }else{
   if(nstack_maps==4096){pthread_mutex_unlock(&memory_lock);return 0xd401;}
   for(unsigned i=0;i<nstack_maps;i++)if(overlaps(dst,size,stack_maps[i].dst,stack_maps[i].size)||overlaps(src,size,stack_maps[i].src,stack_maps[i].size)){pthread_mutex_unlock(&memory_lock);return 0xdc01;}
   if(runtime_mprotect((void *)lo,hi-lo,PROT_READ|PROT_WRITE,NVN_DIRTY_MP_STACK))runtime_fail("commit moved stack");memcpy((void *)dst,(const void *)src,size);
+  if(shi>slo)stack_release(slo,shi-slo);   /* the copy back on unmap rewrites all of it */
   if(shi>slo&&runtime_mprotect((void *)slo,shi-slo,PROT_NONE,NVN_DIRTY_MP_STACK))runtime_fail("protect moved stack source");
   stack_maps[nstack_maps++]=(StackMap){dst,src,size};
  }

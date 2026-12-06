@@ -1947,18 +1947,21 @@ and template times. `vkdrawtest --lag-walk-bench` prints the same counts per mea
 `vkAllocateDescriptorSets`/`vkResetDescriptorPool` counts when `TOTK_VK_TEST_CALL_COUNTS=<file>` is set.
 The same line ends with what is retained, in both arms of `TOTK_VK_DESC_STOCK`:
 `retained: pools N (recorder R, primary P) ~M MiB, stock sets S`. N counts the descriptor pools that exist (a pool is
-never destroyed by the default policy, only reset, so N is each owner's peak); M is N times one pool's approximate
+never destroyed by the default policy, only reset, so N is each owner's peak); M sums each pool's approximate
 driver memory, with every declared descriptor at 64 bytes, a combined image sampler at 128 and a sampler at 16 (about
-7.4 MiB a pool; a driver that reserves a pool's descriptors when it creates it keeps them until the pool is destroyed);
+7.4 MiB a primary pool, 1.9 MiB a recorder pool; a driver that reserves a pool's descriptors when it creates it keeps them until the pool is destroyed);
 S is the sets held in the stocks. Compare M with the kgsl / `memory` sampler figure of the same window.
 
-Every recorder context (1,024 sets) and primary slot (4,096 sets) makes its descriptor pools from one shape
-(`vk_desc_pool_sizes`): combined image samplers and uniform buffers 32,768, sampled images and storage buffers 8,192,
-samplers 8,192 (raised from 4,096, which was one per set in a primary pool, so a layout with two separate samplers
-filled it at half its sets), storage images and uniform texel buffers 2,048, storage texel buffers 1,024. These are every
+Every primary slot (4,096 sets) makes its descriptor pools from one shape (`vk_desc_pool_sizes`): combined image
+samplers and uniform buffers 32,768, sampled images and storage buffers 8,192, samplers 8,192 (raised from 4,096, which
+was one per set in a primary pool, so a layout with two separate samplers filled it at half its sets), storage images
+and uniform texel buffers 2,048, storage texel buffers 1,024. Recorder contexts (1,024 sets) use the same types at a
+quarter of each count, never below 512 (`rec_desc_pool_sizes`: the same descriptors per set). They used to take the
+primary shape too, reserving four times the descriptors their sets could use: about 5.5 MiB of driver memory per
+recorder pool. These are every
 type a backend layout uses; input attachments and the `*_DYNAMIC` types are used by none and are not declared, since
 each declared descriptor is driver memory reserved in every pool. A type no pool declares has zero capacity and would
-fail even a fresh pool (DIE); shader loading now refuses such a layout, or one larger than a pool, with
+fail even a fresh pool (DIE); shader loading now refuses such a layout, or one larger than the smaller shape, with
 `descriptor set layout of <shader>: ...` (`vkdrawtest --descriptor-stock` checks both and allocates every type).
 
 `TOTK_VK_DESC_STOCK=1` (default **off**; logs `descriptor stock: on/off`) keeps each recorder context's and primary
@@ -1999,14 +2002,17 @@ submission while pinned slots are skipped. Both pass at 0/2/3 recorder workers, 
 under ThreadSanitizer (`LP_NUM_THREADS=0`, no suppressions) with zero violations; no Khronos validation layer is
 installed on the host.
 
-`TOTK_VK_STAGING_RETAIN_MB=N` (default unset = no cap; logs `staging retention: N MiB per slot` or `staging retention:
-no cap`) caps what each of the 8 slot arenas keeps after its reset. Texture-upload staging comes from the slot arena,
+`TOTK_VK_STAGING_RETAIN_MB=N` (default 32; 4096 is in effect no cap; logs `staging retention: N MiB per slot`) caps
+what each of the 8 slot arenas keeps after its reset. Texture-upload staging comes from the slot arena,
 and a reset keeps what the submission needed (compacted into one high-water chunk), so an upload burst stays allocated
 in that slot for the session; with N (8…4096) a slot keeps whole chunks up to N MiB and clips the high-water hint to N,
 and a later submission that needs more allocates it again. Live (`totk.ctl`) at each slot open, after its fence. The
 per-300 `memory staging retention: cap N MiB per slot, trims T, M MiB not retained` line counts it; compare
 `memory recording: slot/... arenas retained`. Host `vktest --staging-retain` (a 45 MiB burst, then 16 quiet
-submissions): the slot arenas keep 101 MiB uncapped, 72 MiB with N=16 (the burst slot 45 → 16 MiB).
+submissions): the slot arenas keep 101 MiB uncapped, 72 MiB with N=16 (the burst slot 45 → 16 MiB). The 32 MiB
+default bounds the eight slots at 256 MiB after any burst while staying above a slot's steady upload staging (about
+7 MiB on the host), so only bursts are trimmed; a cap below a slot's steady need would re-allocate chunks on every
+submission, which the `trims` count shows.
 
 `recorder overhead ...` additionally separates synchronous secondary recording, batched ExecuteCommands, walking
 and worker pool-reset time, and job setup. Reset is a subset of inline/worker busy time, not another additive cost.

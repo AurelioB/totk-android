@@ -130,10 +130,11 @@ void vk_record_stats(uint64_t frame);
 void vk_record_descriptor_walk(uint64_t ns); /* walking owner: complete bind/selection time, not just driver calls */
 void vk_record_descriptor_primary(uint64_t sets, uint64_t calls, uint64_t resets); /* serialized primary owner */
 void vk_record_primary_pools(int64_t delta); /* primary slots' retained descriptor pools, for the descriptors line */
-/* The one descriptor-pool shape of every recorder context and primary slot (vk_record.c). It declares every type a
-   backend layout uses: the reflected shader types (vk_reflect.py) and those of the post / presentation / frame-generation
-   layouts. A type a pool does not declare has zero capacity, so a layout using it would fail in a fresh pool (DIE);
-   vk_desc_layout_fits refuses such a layout where it is created instead, naming the type. */
+/* The descriptor-pool shape of every primary slot (vk_record.c); recorder contexts use the same types at a quarter of
+   the counts (floor 512) for their quarter-size pools. It declares every type a backend layout uses: the reflected
+   shader types (vk_reflect.py) and those of the post / presentation / frame-generation layouts. A type a pool does not
+   declare has zero capacity, so a layout using it would fail in a fresh pool (DIE); vk_desc_layout_fits refuses such a
+   layout where it is created instead, naming the type, and checks counts against the smaller of the two shapes. */
 enum { VK_DESC_POOL_TYPES = 8 };
 extern const VkDescriptorPoolSize vk_desc_pool_sizes[VK_DESC_POOL_TYPES];
 int vk_desc_layout_fits(const VkDescriptorSetLayoutBinding *bindings, uint32_t count, char *why, size_t size);
