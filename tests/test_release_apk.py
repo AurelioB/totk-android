@@ -124,10 +124,10 @@ class ReleaseInputTests(unittest.TestCase):
 
     def test_release_version(self):
         # versionName is the app's semver (the game version is shown separately); versionCode grows with it.
-        self.assertEqual(release.APP_VERSION, '1.2.0')
-        self.assertEqual(release.semver_code(release.APP_VERSION), 10200)
+        self.assertEqual(release.APP_VERSION, '1.3.0')
+        self.assertEqual(release.semver_code(release.APP_VERSION), 10300)
         changelog = (ROOT / 'CHANGELOG.md').read_text()
-        self.assertIn('## 1.2.0 (versionCode 10200), game 1.4.3\n\nReleased 2026-12-03.', changelog)
+        self.assertIn('## 1.3.0 (versionCode 10300), game 1.4.3\n\nReleased 2026-12-05 as a pre-release.', changelog)
         self.assertEqual(release.semver_code('1.0.0'), 10000)
         self.assertEqual([release.semver_code(v) for v in ('1.0.1', '1.1.0', '1.99.99', '2.0.0', '2.0.0-rc1')],
                          [10001, 10100, 19999, 20000, 20000])

@@ -3,7 +3,9 @@
 All notable changes to TotK Native for Android (`com.aure.totk`). The app follows [semantic versioning](https://semver.org);
 the game version it runs is shown separately. versionCode = major × 10000 + minor × 100 + patch.
 
-## Unreleased
+## 1.3.0 (versionCode 10300), game 1.4.3
+
+Released 2026-12-05 as a pre-release.
 
 ### Mods
 
