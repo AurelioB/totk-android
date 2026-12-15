@@ -460,6 +460,15 @@ class SettingsTests(unittest.TestCase):
         self.assertIn('TOTK_POST_SHARPNESS=0.0', self.env(upscaler='fsr', sharpness_fsr='0'))
         self.assertFalse(any('SHARPNESS' in l for l in self.env(upscaler='off', sharpness_fsr='90')))
 
+    def test_native_hud_in_handheld_bypasses_the_upscaler(self):
+        # vk_post_init drops TOTK_POST_SCALE when the native UI is effective, which the runtime allows in handheld only.
+        self.assertEqual(self.run_probe('bypass upscaler=sgsr native_hud=on console_mode=handheld',
+                                        'bypass upscaler=fsr native_hud=on console_mode=handheld',
+                                        'bypass upscaler=off native_hud=on console_mode=handheld',
+                                        'bypass upscaler=sgsr native_hud=on console_mode=docked',
+                                        'bypass upscaler=sgsr native_hud=off console_mode=handheld'),
+                         ['true', 'true', 'false', 'false', 'false'])
+
     def test_frame_generation_writes_the_locked_timing_block_and_no_latency(self):
         env = self.env(frame_gen='on', latency='smoothest', render_res='1152x648')
         self.assertEqual(env[:len(FRAMEGEN)], FRAMEGEN)

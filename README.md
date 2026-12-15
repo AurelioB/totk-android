@@ -271,7 +271,7 @@ Options: Handheld, Docked · Default: **Handheld** everywhere.
 #### Native HUD (experimental)
 
 Draws the game's menus, map and text at the screen's own resolution instead of enlarging them from the game's size, so
-text is sharper. Handheld only: docked mode always uses the game's HUD.
+text is sharper. Handheld only: docked mode always uses the game's HUD. The upscaler is not used while it is on.
 
 Options: Off, On · Default: **Off** everywhere.
 

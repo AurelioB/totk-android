@@ -141,6 +141,10 @@ final class Settings {
             default: return null;
         }
     }
+    /** The native HUD in handheld mode presents native pixels directly, so the runtime skips FSR 1 / SGSR (vk_post.c). */
+    boolean upscalerBypassed() {
+        return !get("upscaler").equals("off") && get("native_hud").equals("on") && get("console_mode").equals("handheld");
+    }
 
     /** The preset whose values all match, else CUSTOM. */
     String preset() {

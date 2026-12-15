@@ -21,6 +21,7 @@ import java.util.Map;
  *    latency k=v...                whether the effective latency is fixed by the selected timing mode
  *    latencysoc soc k=v...         whether latency is fixed for this chip and mode
  *    latencyhint soc k=v...        effective fixed-latency label, or '-' when selectable
+ *    bypass k=v...                 whether the native HUD makes the runtime skip the selected upscaler
  *    env locale k=v...             Settings.env(locale) with newlines as '|' ('-' = no locale)
  *    envset locale k=v...          defaults, sequential Settings.set, then env text (for mode transitions)
  *    envsetsoc soc locale k=v...   sequential Settings.set with this chip, then env text
@@ -83,6 +84,7 @@ public final class SettingsProbe {
                     Settings s = new Settings(pairs(w, 2), w[1]);
                     answer = s.latencyLocked() ? Strings.latencyConstraint(s) : "-"; break;
                 }
+                case "bypass": answer = String.valueOf(new Settings(pairs(w, 1), null).upscalerBypassed()); break;
                 case "defaults": { Settings s = new Settings(pairs(w, 3), w[2]); s.defaults(w[1], w[2]); answer = dump(s); break; }
                 case "env": answer = new Settings(pairs(w, 2), null).env(w[1].equals("-") ? null : w[1]).replace('\n', '|'); break;
                 case "envset": {

@@ -183,6 +183,8 @@ final class Strings {
         }
     }
     static final String NEEDS_UPSCALER = "Needs an upscaler (FSR 1 or Snapdragon GSR)";
+    static final String UPSCALER_BYPASSED = "Not used with the native HUD in handheld mode";
+    static final String HUD_SKIPS_UPSCALER = "The upscaler is not used with the native HUD";
     static final String HOLD = "Yes · press ";
     static final String HOLD_THEN = " then ";
     static final String CHORD_HINT = "Cycles Off → FPS → Full until the game closes.";
