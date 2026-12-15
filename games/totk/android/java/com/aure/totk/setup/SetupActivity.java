@@ -1581,15 +1581,20 @@ public final class SetupActivity extends Activity implements SetupService.Listen
                     fact(Strings.ADDED_LATENCY, settings.latencyLocked() ? Strings.latencyConstraint(settings) : Strings.addedLatency(key, value));
                     // The fact row already explains the fixed latency; no second line.
                     break;
+                case "upscaler":
+                    if (settings.upscalerBypassed()) constraint = Strings.UPSCALER_BYPASSED;
+                    break;
                 case "sharpness_fsr": case "sharpness_sgsr":
                     fact(Strings.APPLIES, Strings.WHEN_STARTS);
                     if (settings.sharpnessKey() == null) constraint = Strings.NEEDS_UPSCALER;
+                    else if (settings.upscalerBypassed()) constraint = Strings.UPSCALER_BYPASSED;
                     break;
                 case "console_mode":
                     fact(Strings.GAME_RESOLUTION, value.equals("docked") ? "up to 1920 × 1080" : "up to 1280 × 720");
                     break;
                 case "native_hud":
                     if (settings.get("console_mode").equals("docked") && value.equals("on")) constraint = "Docked mode uses the game's HUD";
+                    else if (settings.upscalerBypassed()) constraint = Strings.HUD_SKIPS_UPSCALER;
                     break;
                 case "overlay": case "overlay_pos": {
                     LinearLayout chord = Widgets.row(this);
