@@ -127,6 +127,18 @@ class ManifestTests(unittest.TestCase):
     def manifest(self, **kw):
         return manifest_elements(build_apk.binary_xml(build_apk.manifest_tree(build_apk.PACKAGE, build_apk.LABEL, 1, '1', 33, 33, **kw)))
 
+    def test_game_hold_switch_does_not_change_manifest_bytes(self):
+        for release in (False, True):
+            def compiled():
+                return build_apk.binary_xml(build_apk.manifest_tree(
+                    build_apk.PACKAGE, build_apk.LABEL, 1, '1', 33, 33, release=release))
+            with patch.dict(os.environ):
+                os.environ.pop('TOTK_GAME_HOLD', None)
+                baseline = compiled()
+                for value in ('0', '1', 'true', '01'):
+                    os.environ['TOTK_GAME_HOLD'] = value
+                    self.assertEqual(compiled(), baseline, (release, value))
+
     def test_generic_app_manifest(self):
         m = self.manifest(icon=build_apk.LAUNCHER_ICON, round_icon=build_apk.LAUNCHER_ROUND, release=True)
         self.assertEqual(m['manifest'][(None, 'package')], (3, 'com.aure.totk'))
@@ -159,6 +171,20 @@ class ManifestTests(unittest.TestCase):
         self.assertNotIn((A, 'taskAffinity'), game)
         self.assertNotIn((A, 'relinquishTaskIdentity'), game)
         self.assertEqual(game[(A, 'screenOrientation')], (0x10, 6))
+        cover = by_name(m, 'activity', build_apk.COVER_ACTIVITY)
+        self.assertEqual(cover[(A, 'exported')], FALSE)
+        self.assertEqual(cover[(A, 'taskAffinity')], (3, 'com.aure.totk.cover'))
+        self.assertNotEqual(cover[(A, 'taskAffinity')][1], build_apk.PACKAGE)
+        self.assertEqual(cover[(A, 'excludeFromRecents')], TRUE)
+        self.assertEqual(cover[(A, 'launchMode')], (0x10, 2))
+        self.assertEqual(cover[(A, 'configChanges')], (0x11, build_apk.CONFIG_CHANGES))
+        self.assertNotIn((A, 'theme'), cover)
+        self.assertEqual(app[(A, 'theme')], (1, build_apk.THEME_NOTITLEBAR_FULLSCREEN))
+        self.assertNotIn((A, 'noHistory'), cover)
+        self.assertNotIn((A, 'resizeableActivity'), cover)
+        self.assertNotIn((A, 'process'), cover)
+        self.assertEqual(build_apk.ATTR['taskAffinity'], 0x01010012)
+        self.assertEqual(build_apk.ATTR['excludeFromRecents'], 0x01010017)
         service = by_name(m, 'service', 'com.aure.totk.setup.SetupService')
         self.assertEqual(service[(A, 'foregroundServiceType')], (0x11, 1))
         self.assertEqual(service[(A, 'exported')], FALSE)

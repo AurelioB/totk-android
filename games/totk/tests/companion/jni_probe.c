@@ -51,12 +51,19 @@ void runtime_input_key_synthetic(unsigned code, int down) {
 void runtime_android_present_transform_hint(uint64_t epoch, int hint) { (void)epoch; (void)hint; }
 /* TotkActivity's text dialog and rumble/motion bridges (frontend_android.c, feedback_android.c): not part of this probe. */
 void runtime_android_text_done(JNIEnv *env, jclass cls, jlong serial, jbyteArray utf8) { (void)env; (void)cls; (void)serial; (void)utf8; }
+jstring runtime_android_boot_progress(JNIEnv *env, jclass cls, jlongArray counts) {
+    (void)env; (void)cls; (void)counts;
+    return NULL;
+}
 void runtime_android_game_focus(JNIEnv *env, jclass cls, jboolean focused, jboolean single_display) {
     (void)env; (void)cls;
     atomic_fetch_add(&focus_calls, 1);
     atomic_store(&focus_flags, (focused ? 1 : 0) | (single_display ? 2 : 0));
 }
 void runtime_android_game_input_focus(JNIEnv *env, jclass cls, jboolean top) { (void)env; (void)cls; (void)top; }
+void runtime_android_game_display_paused(JNIEnv *env, jclass cls, jboolean paused) { (void)env; (void)cls; (void)paused; }
+jboolean runtime_android_game_display_pause_enabled(JNIEnv *env, jclass cls) { (void)env; (void)cls; return JNI_FALSE; }
+void runtime_android_game_display_decision(JNIEnv *env, jclass cls, int owner, int external, int decision) { (void)env; (void)cls; (void)owner; (void)external; (void)decision; }
 void runtime_android_motion(JNIEnv *env, jclass cls, jfloat ax, jfloat ay, jfloat az, jfloat gx, jfloat gy, jfloat gz) {
     (void)env; (void)cls; (void)ax; (void)ay; (void)az; (void)gx; (void)gy; (void)gz;
 }
@@ -112,6 +119,12 @@ JNIEXPORT jint JNICALL Java_com_aure_totk_CompanionGateProbe_count(JNIEnv *env, 
 #include <stdio.h>
 #include <time.h>
 extern jint JNI_OnLoad(JavaVM *, void *);
+static jboolean (JNICALL *cover_enabled_fn)(JNIEnv *, jclass);
+static jboolean (JNICALL *focus_log_enabled_fn)(JNIEnv *, jclass);
+static jboolean (JNICALL *wake_focus_enabled_fn)(JNIEnv *, jclass);
+static jstring (JNICALL *cover_setting_fn)(JNIEnv *, jclass);
+static const char *expected_cover_setting;
+static void (JNICALL *cover_log_fn)(JNIEnv *, jclass, jstring);
 static jboolean (JNICALL *enabled_fn)(JNIEnv *, jclass);
 static jstring (JNICALL *snapshot_fn)(JNIEnv *, jclass, jint);
 static jboolean (JNICALL *action_fn)(JNIEnv *, jclass, jint, jint);
@@ -126,9 +139,26 @@ static jclass JNICALL find_class(JNIEnv *env, const char *name) {
 }
 static void JNICALL exception_clear(JNIEnv *env) { (void)env; }
 static jint JNICALL register_methods(JNIEnv *env, jclass cls, const JNINativeMethod *methods, jint count) {
-    (void)env; (void)cls; assert(count == 5);
+    (void)env; (void)cls; assert(count == 10);
     for (jint i = 0; i < count; i++) {
         if (!strcmp(methods[i].name, "nativeEnabled")) enabled_fn = methods[i].fnPtr;
+        else if (!strcmp(methods[i].name, "nativeCoverEnabled")) cover_enabled_fn = methods[i].fnPtr;
+        else if (!strcmp(methods[i].name, "nativeFocusLogEnabled")) {
+            assert(!strcmp(methods[i].signature, "()Z"));
+            focus_log_enabled_fn = methods[i].fnPtr;
+        }
+        else if (!strcmp(methods[i].name, "nativeWakeFocusEnabled")) {
+            assert(!strcmp(methods[i].signature, "()Z"));
+            wake_focus_enabled_fn = methods[i].fnPtr;
+        }
+        else if (!strcmp(methods[i].name, "nativeCoverSetting")) {
+            assert(!strcmp(methods[i].signature, "()Ljava/lang/String;"));
+            cover_setting_fn = methods[i].fnPtr;
+        }
+        else if (!strcmp(methods[i].name, "nativeCoverLog")) {
+            assert(!strcmp(methods[i].signature, "(Ljava/lang/String;)V"));
+            cover_log_fn = methods[i].fnPtr;
+        }
         else if (!strcmp(methods[i].name, "snapshot")) snapshot_fn = methods[i].fnPtr;
         else if (!strcmp(methods[i].name, "action")) action_fn = methods[i].fnPtr;
         else if (!strcmp(methods[i].name, "request")) request_fn = methods[i].fnPtr;
@@ -140,7 +170,9 @@ static jint JNICALL register_methods(JNIEnv *env, jclass cls, const JNINativeMet
 static const char *JNICALL get_chars(JNIEnv *env, jstring s, jboolean *copy) { (void)env; (void)copy; return (const char *)s; }
 static void JNICALL release_chars(JNIEnv *env, jstring s, const char *chars) { (void)env; (void)s; (void)chars; }
 static jstring JNICALL new_string(JNIEnv *env, const char *text) {
-    (void)env; assert(strstr(text, "\"status\":\"ready\"")); return (jstring)(uintptr_t)1;
+    (void)env;
+    if (expected_cover_setting && !strcmp(text, expected_cover_setting)) return (jstring)text;
+    assert(strstr(text, "\"status\":\"ready\"")); return (jstring)(uintptr_t)1;
 }
 static jint JNICALL get_env(JavaVM *vm, void **out, jint version) {
     (void)vm; assert(version == JNI_VERSION_1_6); *out = &fixture_env; return JNI_OK;
@@ -157,14 +189,38 @@ int main(int argc, char **argv) {
     fixture_env = &functions; JavaVM vm = &invocation;
     /* Registration must not cache the environment before NativeActivity loads it. */
     unsetenv("TOTK_COMPANION");
+    unsetenv("TOTK_COMPANION_COVER");
+    unsetenv("TOTK_FOCUS_LOG");
+    unsetenv("TOTK_COMPANION_WAKE_FOCUS");
     assert(JNI_OnLoad(&vm, NULL) == JNI_VERSION_1_6);
-    assert(enabled_fn && snapshot_fn && action_fn && request_fn && result_fn);
+    assert(enabled_fn && cover_enabled_fn && cover_setting_fn && cover_log_fn && snapshot_fn && action_fn && request_fn && result_fn);
+    assert(focus_log_enabled_fn && !focus_log_enabled_fn(&fixture_env, NULL));
+    for (unsigned i = 0; i < 5; ++i) {
+        const char *options[] = {"", "0", "1", "01", "true"};
+        setenv("TOTK_FOCUS_LOG", options[i], 1);
+        assert(focus_log_enabled_fn(&fixture_env, NULL) == (i == 2));
+    }
+    unsetenv("TOTK_FOCUS_LOG");
+    assert(wake_focus_enabled_fn && wake_focus_enabled_fn(&fixture_env, NULL));
+    for (unsigned i = 0; i < 5; ++i) {
+        const char *options[] = {"", "0", "1", "01", "false"};
+        setenv("TOTK_COMPANION_WAKE_FOCUS", options[i], 1);
+        assert(wake_focus_enabled_fn(&fixture_env, NULL) == (i != 1));
+    }
+    unsetenv("TOTK_COMPANION_WAKE_FOCUS");
     assert(atomic_load(&runtime_companion_tick));   /* the frame-end hook is installed at load, nothing pending */
     assert(!atomic_load(&runtime_companion_pending));
     jstring action = (jstring)"equip", category = (jstring)"weapons", actor = (jstring)"Weapon_Sword_001";
     if (argc > 1 && strcmp(argv[1], "unset")) setenv("TOTK_COMPANION", argv[1], 1);
+    if (argc > 2 && strcmp(argv[2], "unset")) setenv("TOTK_COMPANION_COVER", argv[2], 1);
     int on = argc < 2 || strcmp(argv[1], "0");
+    int cover_on = on && (argc < 3 || strcmp(argv[2], "0"));
+    expected_cover_setting = getenv("TOTK_COMPANION_COVER");
+    if (!expected_cover_setting) expected_cover_setting = "unset";
+    assert(!strcmp((const char *)cover_setting_fn(&fixture_env, NULL), expected_cover_setting));
     assert(enabled_fn(&fixture_env, NULL) == on);
+    assert(cover_enabled_fn(&fixture_env, NULL) == cover_on);
+    cover_log_fn(&fixture_env, NULL, (jstring)"cover requested=false effective=false reason=native_probe");
     if (!on) {
         assert(!snapshot_fn(&fixture_env, NULL, COMPANION_FULL));
         assert(!action_fn(&fixture_env, NULL, 1, 10));
@@ -191,6 +247,7 @@ int main(int argc, char **argv) {
         assert(atomic_load(&releases) == 1);
     }
     printf("pass: native companion gate %s\n", argc > 1 ? argv[1] : "unset");
+    printf("pass: native companion cover %s\n", argc > 2 ? argv[2] : "unset");
     return 0;
 }
 #endif
