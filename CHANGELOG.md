@@ -38,6 +38,15 @@ Released 2026-12-03.
   60 fps frame (15 ms). Odin: 0.45 W less USB power, CPU/GPU peaks 1.6/1.75 °C lower, p95 31.0 → 28.6 ms, 40 fps
   unchanged; Thor unchanged. `TOTK_ADPF_PRODUCER_PERIOD=0` restores the old target.
 
+### Frame generation
+- Add *Lossless Scaling* to *Graphics → Performance → Frame generation* and *Game data → Lossless Scaling DLL* to
+  import your own `Lossless.dll`. The engine, its timing and its limits are the existing experimental LSFG path
+  (`TOTK_FRAMEGEN_ENGINE=lsfg`); the app still ships no DLL and nothing derived from one. Without an imported file
+  the choice falls back to the built-in interpolation. The Game data list scrolls now, since it has more rows than
+  fit. Host tests cover the import and the settings; on an AYN Thor the row refused a file that is not a DLL, and
+  took and removed a stand-in file with a DLL header. The engine with a real imported file has not been run from
+  this change.
+
 ### Developer tools
 - Add default-off `TOTK_PRESENT_SLACK_STATS=1` timing diagnostics for ordinary Android hardware-buffer presentation.
   Summarize time remaining before presentation deadlines every 300 updates, including why a deadline was unavailable.
