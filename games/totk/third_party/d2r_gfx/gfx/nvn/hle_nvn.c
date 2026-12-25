@@ -3336,6 +3336,7 @@ static void sleep_until_ns(uint64_t dl) {   // 单调时钟上的绝对时刻 | 
 static int g_hz = -1, g_display_mode;
 #if defined(__ANDROID__) && defined(TOTK_ANDROID_APP)
 static int g_use_guest_ticks;
+static int g_hz_explicit;
 #endif
 /* TOTK_UNCAPPED (Mac and iPhone, default on; =0 off): like vsync off in other games. The game no longer waits for the display: it is
    paced by our own clock at UNCAPPED_HZ, and the display link shows the newest finished frame at every refresh (older ones
@@ -3384,6 +3385,7 @@ static void present_cfg(const win_t *o) {
       g_uncapped = !e && realtime && !(u && !strcmp(u, "0")) && !(f60 && !strcmp(f60, "0")) && g_hz < UNCAPPED_HZ; }
 #if defined(__ANDROID__) && defined(TOTK_ANDROID_APP)
     g_use_guest_ticks = !e && !mtl_link_active() && !acquire_clock_on();
+    g_hz_explicit = e != NULL;
     /* Display pacing is an explicit Android policy: keep the guest's requested
      * interval, never silently enter the inherited 120-Hz uncapped mode. */
     if (mtl_link_active()) { g_uncapped = 0; g_hz = g_paced_hz = scr; }
@@ -3485,8 +3487,26 @@ static uint64_t present_period(const win_t *o) {
     /* All capped physical-clock paths share the observed nanosecond period,
      * not integer-rounded display_hz. Queued plans retain their original slot. */
     if (!uncapped_now() && !dm_detclock_enabled() && m == MFX_OFF) {
-        uint64_t measured = runtime_android_display_period(itv);
-        if (measured) return measured;
+        if (!g_hz_explicit) {
+            uint64_t measured = runtime_android_display_period(itv);
+            if (measured) return measured;
+        } else if (hz > 0) {
+            /* An explicit DM_PRESENT_HZ (e.g. 60 Hz for locked framegen) keeps
+             * present_ticks() in hz units. Only lock to the observed panel period
+             * when the rounded physical refresh is an integer multiple of hz;
+             * otherwise fall through to itv / hz so 30 fps never speeds up. */
+            uint64_t refresh = runtime_android_display_period(1);
+            if (refresh) {
+                uint64_t display_hz = (1000000000ull + refresh / 2) / refresh;
+                if (display_hz >= (uint64_t)hz && display_hz % (uint64_t)hz == 0) {
+                    uint64_t scale = display_hz / (uint64_t)hz;
+                    if (itv <= UINT32_MAX / scale) {
+                        uint64_t measured = runtime_android_display_period((unsigned)(itv * scale));
+                        if (measured) return measured;
+                    }
+                }
+            }
+        }
     }
 #endif
     { static int was = -1; if (was >= 0 && m != was)
@@ -3509,6 +3529,10 @@ static uint64_t present_period(const win_t *o) {
    legacy 30 FPS path. No sleep, present or GPU allocation is involved. */
 void dm_nvn_probe_present_interval(void) {
     int saved_hz = g_hz, saved_display = g_display_mode, saved_uncapped = g_uncapped;
+#if defined(__ANDROID__) && defined(TOTK_ANDROID_APP)
+    int saved_hz_explicit = g_hz_explicit;
+    g_hz_explicit = 0;
+#endif
     int saved_flag = atomic_load(&g_uncapped_interval), checked = 0;
     const char *neg = getenv("TOTK_PROBE_NEGATIVE");
     for (int hz = 60; hz <= 120; hz += 60) for (int uncapped = 0; uncapped < 2; uncapped++)
@@ -3554,6 +3578,9 @@ void dm_nvn_probe_present_interval(void) {
     }
     mfx_set(saved_mfx); mfx_latch();
     g_hz = saved_hz; g_paced_hz = saved_paced; g_display_mode = saved_display; g_uncapped = saved_uncapped;
+#if defined(__ANDROID__) && defined(TOTK_ANDROID_APP)
+    g_hz_explicit = saved_hz_explicit;
+#endif
     atomic_store(&g_uncapped_interval, saved_flag);
     LOG("[present-interval] %d pacing cases passed", checked);
 }

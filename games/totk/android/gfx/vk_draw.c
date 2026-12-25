@@ -7837,7 +7837,7 @@ static void pres_slot_reserve(pres_buf *b, double requested_period) {
  * fresh legacy callback, but never invent an API vsync ID. */
 static void pres_timeline_pair(vk_present_interp_pair *pair, const pres_buf *source,
         runtime_present_timeline_entry *real, runtime_present_timeline_entry *child) {
-    if (!g_pres_timeline || !source->zero || pair->real < 0 ||
+    if (!g_pres_timeline || !source->zero || pair->real < 0 || pair->slot.interval != 2 ||
         (pair->reason != VK_INTERP_READY && pair->reason != VK_INTERP_LATE)) return;
     if (!runtime_present_timeline_display_allowed(runtime_android_present_timeline_display_id(),
             source->timeline_display)) {
@@ -8273,9 +8273,10 @@ static void pres_display_result(const vk_present_fence_entry *entry, vk_present_
         }
     }
     if (reason == VK_PF_SIGNALED) {
-        if (entry->framegen_real && entry->cadence.interval==2)
-            vk_fg_real_feedback(entry->framegen_real,entry->cadence.desired_ns,
-                display,entry->cadence.refresh_ns);
+        unsigned interp_step = vk_present_interp_half_step(entry->cadence.refresh_ns, entry->cadence.interval);
+        if (entry->framegen_real && interp_step)
+            vk_fg_real_feedback(entry->framegen_real, entry->cadence.desired_ns,
+                display, (uint64_t)interp_step * entry->cadence.refresh_ns);
         runtime_android_display_presented(display);
         if (entry->prediction.id) runtime_android_predict_presented(&entry->prediction, display);
         if (totk_ft_on() && entry->frame) totk_ft_compositor(entry->frame, entry->apply_ns, display);
@@ -9850,8 +9851,9 @@ static void present_generated(const tex_t *t, vk_tex *x, int srgb, const pres_bu
     if (vk_gpuprof_on) vk_gpuprof_scope_end(cb);
 generated_enqueue:
     vk_present_job_begin(&b->job); /* generated jobs bypass pres_enqueue */
+    unsigned child_step = vk_present_interp_half_step(real->refresh_ns, real->interval);
     b->generation=real->generation; b->desired_ns=b->copy_open_ns=midpoint;
-    b->refresh_ns=real->refresh_ns; b->interval=1; b->source_fence=real->fence;
+    b->refresh_ns=real->refresh_ns; b->interval=child_step ? child_step : 1; b->source_fence=real->fence;
     if (g_pres_timeline) {
         b->timeline_role=timeline && timeline->expected_ns ? RUNTIME_PRESENT_TIMELINE_GENERATED:0;
         if (b->timeline_role) b->display_timeline=*timeline;
@@ -10449,7 +10451,7 @@ enqueue:
             direct=vk_present_interp_buffer(direct,vk_fg_lead_refreshes(),host_now_ns());
             b->desired_ns=direct.slot.desired_ns; b->copy_open_ns=direct.slot.copy_open_ns;
             pres_enqueue(i);
-            if (b->interval==2 && direct.midpoint_ns && vk_fg_enabled())
+            if (vk_present_interp_half_step(b->refresh_ns, b->interval) && direct.midpoint_ns && vk_fg_enabled())
                 present_generated(t,x,srgb,b,ow,oh,crop,direct.midpoint_ns,NULL,0.5f,0);
             return;
         }
