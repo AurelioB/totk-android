@@ -22,6 +22,7 @@
      invalidate completes the remaining rendering. Images use the ordinary idle cache; empty blocks stay reusable.
    - Unbound or empty texture slots read zero (null descriptors where the driver has them, else 1x1 zero images). */
 #include "vk_int.h"
+#include "vk_overlay.h"
 #include "vk_framegen.h"
 #include "vk_record.h"
 #include "nvn_dirty.h"
@@ -2012,6 +2013,7 @@ static vk_img *native_prepare(vk_tex *x, int preserve) {
     double scale = fmin((double)ow / gw, (double)oh / gh);
     uint32_t w = (uint32_t)(gw * scale + .5), h = (uint32_t)(gh * scale + .5);
     if (scale < 1 || (scale == 1 && !vk_scene_post_enabled()) || w > V.props.limits.maxImageDimension2D || h > V.props.limits.maxImageDimension2D) {
+        vk_overlay_set_scale_stage(VK_OVERLAY_STAGE_HOST, VK_OVERLAY_SCALE_NONE);
         if (preserve) vk_tex_native_read(x); else vk_tex_native_discard(x);
         return NULL;
     }
@@ -2029,7 +2031,10 @@ static vk_img *native_prepare(vk_tex *x, int preserve) {
     if (!im->native_valid) {
         unsigned op = im->native_window ? VK_NUI_WINDOW_SEED : VK_NUI_CANVAS_SEED;
         if (preserve) {
-            if (!native_scene_seed(x,im->native,gw,gh)) native_blit(im,im->native,gw,gh,w,h,op);
+            if (!native_scene_seed(x,im->native,gw,gh)) {
+                vk_overlay_set_scale_stage(VK_OVERLAY_STAGE_HOST, VK_OVERLAY_SCALE_NONE);
+                native_blit(im,im->native,gw,gh,w,h,op);
+            }
         }
         else vk_native_gpu_skip(op);
         /* Without preservation, the caller immediately opens a whole-image

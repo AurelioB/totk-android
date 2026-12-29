@@ -308,6 +308,8 @@ int vk_scene_scale_run(VkCommandBuffer cb, VkImageView source, uint32_t sw, uint
             getenv("TOTK_RENDER_RES")?getenv("TOTK_RENDER_RES"):"game/DRS",sw,sh,cx,cy,cw,ch,target->w,target->h,
             P.scene_scale==POST_SCALE_FSR?"FSR1 EASU+RCAS":"SGSR1",target->format,P.scene_sharpness);
     }
+    vk_overlay_set_scale_stage(VK_OVERLAY_STAGE_HOST,
+        P.scene_scale == POST_SCALE_SGSR ? VK_OVERLAY_SCALE_SGSR : VK_OVERLAY_SCALE_FSR1);
     return 1;
 }
 /* Scratch images belong to the native canvas backing, not present slots.
@@ -362,6 +364,7 @@ int vk_scene_post_run(VkCommandBuffer cb, VkImageView source, uint32_t sw, uint3
         .dstSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},.dstOffsets={{0,0,0},{(int32_t)target->w,(int32_t)target->h,1}}};
     vkCmdBlitImage(cb,aa[2].image,VK_IMAGE_LAYOUT_GENERAL,target->image,VK_IMAGE_LAYOUT_GENERAL,1,&blit,VK_FILTER_LINEAR);
     vk_barrier_all(cb);
+    vk_overlay_set_scale_stage(VK_OVERLAY_STAGE_HOST, VK_OVERLAY_SCALE_NONE);
     return 1;
 }
 int vk_post_run(VkCommandBuffer cb, unsigned slot, VkImageView source, uint32_t source_w, uint32_t source_h,
