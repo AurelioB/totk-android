@@ -7,6 +7,7 @@
      TOTK_POST_AA=off TOTK_POST_SCALE=fsr  ./vkposttest --benchmark 1280x720 1920x1080 300
    No device, Android AHB, game shader cache or window is involved. */
 #include "vk_int.h"
+#include "vk_overlay.h"
 #include "vk_present_slots.h"
 #include "test_sgsr_reference.h"
 
@@ -420,8 +421,16 @@ static int scene_aa_cases(void) {
     vk_post_output target=scene_target(&dst),scratch=scene_target(&tmp),reference=scene_target(&plain);
     mtl_sub_begin(); VkCommandBuffer cb=vk_cb();
     CHECK(scene_filter(cb,&src,CX,CY,CROP_W,CROP_H,&target,&scratch,aa),"scene SMAA records before upscale");
-    if (vk_scene_scale_enabled()) CHECK(vk_scene_scale_run(cb,src.view,SRC_W,SRC_H,CX,CY,CROP_W,CROP_H,&reference,&scratch),"un-AA scene scale reference records");
-    else scene_linear(cb,&src,&plain,CX,CY,CROP_W,CROP_H);
+    if (vk_scene_scale_enabled()) {
+        uint64_t pub = 0; unsigned st[2] = {0, 0};
+        vk_overlay_set_scale_stage(VK_OVERLAY_STAGE_HOST, VK_OVERLAY_SCALE_NONE);
+        CHECK(vk_scene_scale_run(cb,src.view,SRC_W,SRC_H,CX,CY,CROP_W,CROP_H,&reference,&scratch),"un-AA scene scale reference records");
+        if (vk_overlay_available()) {
+            vk_overlay_test_publications(&pub, st);
+            CHECK(st[VK_OVERLAY_STAGE_HOST] == (vk_scene_scale_fsr() ? VK_OVERLAY_SCALE_FSR1 : VK_OVERLAY_SCALE_SGSR),
+                  "scene scale publishes active host scaler stage");
+        }
+    } else scene_linear(cb,&src,&plain,CX,CY,CROP_W,CROP_H);
     CHECK(mtl_wait(mtl_sub_commit(),10000000000ull),"scene AA pixel submission retires");
     size_t bytes=(size_t)w*h*4; uint8_t *a=malloc(bytes),*b=malloc(bytes);
     copy_image_to_host(pool,dst.image,w,h,a); copy_image_to_host(pool,plain.image,w,h,b);
