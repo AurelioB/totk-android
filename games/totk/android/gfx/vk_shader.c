@@ -24,6 +24,7 @@
 #include "vk_seed_io.h"
 #include "vk_load_proof.h"
 #include "vk_subgroup.h"
+#include "vk_tbuf_spv.h"
 #include "vk_position.h"
 #include "vk_int_fold.h"
 #include "vk_varyings.h"
@@ -492,6 +493,7 @@ done:
     *data = spv; *length = spv_len; return result;
 #undef SHADER_RED
 }
+static void shader_retype_tbuf(vk_shader *sh, const char *variant, char **spv_p, size_t *spv_len_p);
 static vk_shader *shader_load(const char *variant, int early_tests) {
     pthread_once(&g_position_once, position_init);
     pthread_once(&g_int_fold_once, int_fold_init);
@@ -531,6 +533,7 @@ static vk_shader *shader_load(const char *variant, int early_tests) {
         }
     }
     free(txt);
+    shader_retype_tbuf(sh, variant, &spv, &spv_len);
     { vk_load_certificate proof = vk_load_certify((const uint32_t *)spv, spv_len / 4, sh->stage == 1);
       sh->load_position_attr = proof.position_attr; sh->load_full_outputs = proof.full_outputs; }
     { static uint64_t nmark; int m = spirv_mark_stores(sh, (const uint32_t *)spv, spv_len / 4);
@@ -978,4 +981,36 @@ VkPipelineLayout vk_layout_of(vk_shader *vs, vk_shader *fs) {
     VKCHECK(vkCreatePipelineLayout(V.dev, &ci, NULL, &l));
     nvn_hm_put(&layouts, k, (void *)l);
     return l;
+}
+
+/* A slot the game binds a BUFFER texture to arrives from the translator as a sampled 2D image read with
+   texelFetch(sampler2D, ivec2(x, 0), 0). A buffer texture has no image (vk_res.c serves it as a VkBufferView only), so
+   the slot got the all-zero dummy. The variant deps name those slots (tex:<slot>=buffer): retype them to texel buffers
+   (vk_tbuf_spv.h) and relabel reflection to match. TOTK_VK_TBUF_RETYPE=0 turns this off. */
+static void shader_retype_tbuf(vk_shader *sh, const char *variant, char **spv_p, size_t *spv_len_p) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("TOTK_VK_TBUF_RETYPE"); on = !(e && !strcmp(e, "0")); }
+    if (!on) return;
+    variant_list *vl = variants_of(variant); const char *deps = NULL;
+    for (int i = 0; vl && i < vl->n; i++) if (!strcmp(vl->v[i].name, variant)) { deps = vl->v[i].deps; break; }
+    if (!deps || !strstr(deps, "=buffer")) return;
+    uint32_t bind[VK_TBUF_SPV_MAX_BINDINGS]; int idx[VK_TBUF_SPV_MAX_BINDINGS], n = 0;
+    for (int i = 0; i < sh->nb; i++) {
+        const vk_bind *b = &sh->b[i];
+        if (b->kind != RB_TEXSAMP || b->dtype != VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER || b->target != 1 || b->reg < 0 || b->count != 1) continue;
+        char want[32]; int len = snprintf(want, sizeof want, "tex:%d=buffer", b->reg);
+        const char *hit = NULL;
+        for (const char *q = deps; (q = strstr(q, want)) != NULL; q += len)
+            if ((q == deps || q[-1] == ';') && (!q[len] || q[len] == ';')) { hit = q; break; }
+        if (!hit) continue;
+        if (n == VK_TBUF_SPV_MAX_BINDINGS) { RED(8, "shader %s: more buffer-texture slots than the retype handles; they read zeros", variant); return; }
+        bind[n] = b->binding; idx[n++] = i;
+    }
+    if (!n) return;
+    uint32_t *words = (uint32_t *)*spv_p; size_t nw = *spv_len_p / 4;
+    int r = vk_spirv_tbuf(&words, &nw, bind, n);
+    if (r != n) { RED(16, "shader %s: %d buffer-texture slot(s) are not in the shape the retype admits (%d); they read zeros", variant, n, r); return; }
+    *spv_p = (char *)words; *spv_len_p = nw * 4;
+    for (int i = 0; i < n; i++) { vk_bind *b = &sh->b[idx[i]]; b->kind = RB_TBUF; b->dtype = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER; b->target = 10; }
+    static int logged; if (logged < 8) { logged++; LOGV("shader %.16s (stage %d): %d buffer-texture slot(s) retyped to texel buffers", variant, sh->stage, n); }
 }
