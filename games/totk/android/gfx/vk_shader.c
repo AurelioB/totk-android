@@ -24,6 +24,7 @@
 #include "vk_seed_io.h"
 #include "vk_load_proof.h"
 #include "vk_subgroup.h"
+#include "vk_depth_spv.h"
 #include "vk_position.h"
 #include "vk_int_fold.h"
 #include "vk_varyings.h"
@@ -492,6 +493,19 @@ done:
     *data = spv; *length = spv_len; return result;
 #undef SHADER_RED
 }
+/* A seed translated with depth_minus_w for a game that selects NEAR_IS_ZERO ends every vertex shader with
+   z = (z + w) / 2. Shaders translated at run time follow the game's mode and have no such ending, so they land behind
+   every seed shader's depth. When the game's mode is NEAR_IS_ZERO that ending is made the identity (vk_depth_spv.h).
+   TOTK_VK_STRIP_MINUS_W=0 turns this off. */
+static void shader_strip_minus_w(const char *variant, char *spv, size_t spv_len) {
+    static int on = -1; static _Atomic int n_done, n_refused;
+    if (on < 0) { const char *e = getenv("TOTK_VK_STRIP_MINUS_W"); on = !(e && !strcmp(e, "0")); }
+    if (!on || !totk_depth_near_minus_w || totk_depth_near_minus_w()) return;
+    int rc = vk_spirv_strip_minus_w((uint32_t *)spv, spv_len / 4);
+    if (rc == 1) { int n = atomic_fetch_add(&n_done, 1) + 1;
+        if (n <= 4 || !(n & (n - 1))) LOGV("shader %.16s: clip-depth conversion for NEAR_IS_MINUS_W removed (the game selected NEAR_IS_ZERO); %d so far", variant, n); }
+    else if (rc < 0 && atomic_fetch_add(&n_refused, 1) < 8) RED(8, "shader %.16s: a clip-depth conversion was found but not in the one form that can be removed", variant);
+}
 static vk_shader *shader_load(const char *variant, int early_tests) {
     pthread_once(&g_position_once, position_init);
     pthread_once(&g_int_fold_once, int_fold_init);
@@ -531,6 +545,7 @@ static vk_shader *shader_load(const char *variant, int early_tests) {
         }
     }
     free(txt);
+    shader_strip_minus_w(variant, spv, spv_len);
     { vk_load_certificate proof = vk_load_certify((const uint32_t *)spv, spv_len / 4, sh->stage == 1);
       sh->load_position_attr = proof.position_attr; sh->load_full_outputs = proof.full_outputs; }
     { static uint64_t nmark; int m = spirv_mark_stores(sh, (const uint32_t *)spv, spv_len / 4);
