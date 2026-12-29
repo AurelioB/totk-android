@@ -1,0 +1,46 @@
+; Hand-written fixture for vk_depth_spv.h: vertex shader ending with the translator's
+; depth_minus_w epilogue (gl_Position.z = fma(gl_Position.z, 0.5, gl_Position.w * 0.5)).
+               OpCapability Shader
+         %1 =  OpExtInstImport "GLSL.std.450"
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint Vertex %main "main" %gl_PerVertex
+               OpMemberDecorate %gl_PerVertex_t 0 BuiltIn Position
+               OpDecorate %gl_PerVertex_t Block
+       %void = OpTypeVoid
+         %fn = OpTypeFunction %void
+      %float = OpTypeFloat 32
+        %int = OpTypeInt 32 1
+         %v4 = OpTypeVector %float 4
+   %pf_func  = OpTypePointer Function %float
+    %pf_out  = OpTypePointer Output %float
+%gl_PerVertex_t = OpTypeStruct %v4
+ %p_out_blk  = OpTypePointer Output %gl_PerVertex_t
+%gl_PerVertex = OpVariable %p_out_blk Output
+     %c_zero = OpConstant %float 0.0
+     %c_half = OpConstant %float 0.5
+      %c_one = OpConstant %float 1.0
+     %c_qtr  = OpConstant %float 0.25
+         %i0 = OpConstant %int 0
+         %i1 = OpConstant %int 1
+         %i2 = OpConstant %int 2
+       %main = OpFunction %void None %fn
+          %l = OpLabel
+        %in_z = OpVariable %pf_func Function
+        %in_w = OpVariable %pf_func Function
+         %tmp = OpVariable %pf_func Function
+         %res = OpVariable %pf_func Function
+               OpStore %in_z %c_qtr
+               OpStore %in_w %c_one
+          %w = OpLoad %float %in_w
+          %z = OpLoad %float %in_z
+          %m = OpFMul %float %w %c_half
+               OpStore %tmp %m
+          %a = OpLoad %float %in_z
+          %c = OpLoad %float %tmp
+          %f = OpExtInst %float %1 Fma %a %c_half %c
+               OpStore %res %f
+         %ac = OpAccessChain %pf_out %gl_PerVertex %i0 %i2
+         %lv = OpLoad %float %res
+               OpStore %ac %lv
+               OpReturn
+               OpFunctionEnd
