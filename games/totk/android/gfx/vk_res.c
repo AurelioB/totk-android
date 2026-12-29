@@ -2392,8 +2392,22 @@ static VkBufferView tbuf_by_id(int tid, int writable, VkDescriptorBufferInfo *li
             else {
                 if (x->tbv && (x->tb_buffer != b || x->tb_offset != off || x->tb_range != size)) { retire_bview(x->tbv, x->tb_buffer); x->tbv = VK_NULL_HANDLE; }
                 if (!x->tbv) {
-                    VkBufferViewCreateInfo ci = {VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO, .buffer = b, .format = f, .offset = off, .range = size};
-                    if (!vkCreateBufferView(V.dev, &ci, NULL, &x->tbv)) { x->tb_buffer = b; x->tb_offset = off; x->tb_range = size; }
+                    static int fview_on = -1;
+                    if (fview_on < 0) { const char *e = getenv("TOTK_VK_TBUF_FLOATVIEW"); fview_on = !(e && !strcmp(e, "0")); }
+                    VkFormat vf = f;
+                    if (fview_on) {
+                        if (f == VK_FORMAT_R32_UINT || f == VK_FORMAT_R32_SINT) vf = VK_FORMAT_R32_SFLOAT;
+                        else if (f == VK_FORMAT_R32G32_UINT || f == VK_FORMAT_R32G32_SINT) vf = VK_FORMAT_R32G32_SFLOAT;
+                        else if (f == VK_FORMAT_R32G32B32_UINT || f == VK_FORMAT_R32G32B32_SINT) vf = VK_FORMAT_R32G32B32_SFLOAT;
+                        else if (f == VK_FORMAT_R32G32B32A32_UINT || f == VK_FORMAT_R32G32B32A32_SINT) vf = VK_FORMAT_R32G32B32A32_SFLOAT;
+                    }
+                    VkBufferViewCreateInfo ci = {VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO, .buffer = b, .format = vf, .offset = off, .range = size};
+                    VkResult br = vkCreateBufferView(V.dev, &ci, NULL, &x->tbv);
+                    if (br != VK_SUCCESS && vf != f) {
+                        ci.format = f;
+                        br = vkCreateBufferView(V.dev, &ci, NULL, &x->tbv);
+                    }
+                    if (br == VK_SUCCESS) { x->tb_buffer = b; x->tb_offset = off; x->tb_range = size; }
                 }
                 bv = x->tbv;
             }
